@@ -1,0 +1,153 @@
+# CLAUDE.md
+
+Guidance for Claude Code when working in this repository.
+
+## Project overview
+
+`claude-usage-widget` is a native **macOS menu-bar app** that shows a live, running
+visualization of your Claude Code usage. Its centerpiece is your **current session usage
+and time-until-reset** — the same numbers `/usage` shows — with a token/cost breakdown
+underneath. It refreshes on a timer so everything stays current while you work.
+
+The app is a menu-bar utility (no Dock icon, no main window): a `MenuBarExtra` whose label
+is a glanceable readout and whose popover holds the full detail view.
+
+### What it shows
+
+- **Session gauge (the hero)** — a ring showing the current 5-hour session %, a live
+  countdown to reset, the reset wall-clock time, and the cap. Colored by the plan's own
+  severity (normal / warning / critical).
+- **Menu-bar readout** — session `%` + short time-to-reset (e.g. `89% · 2h`); falls back
+  to today's estimated cost when no session is cached.
+- **Weekly windows** — any weekly limits the plan reports, shown only when present.
+- **Local activity (secondary)** — stat tiles, a daily-cost chart, and a per-model
+  breakdown, all estimated from local logs.
+
+### Where the data comes from
+
+Two independent **local** sources — no network calls, no auth, no API access:
+
+1. **Session & weekly limits** — read from `~/.claude.json` →
+   `cachedUsageUtilization.utilization`. This is Claude Code's *own cache* of the `/usage`
+   response (session percent, `resets_at`, severity, dollar caps). Because `resets_at` is
+   absolute, the reset countdown stays accurate even if the cache is briefly stale;
+   `fetchedAtMs` surfaces the cache age. Mapping lives in `SessionUsageReader.swift`.
+
+   **The widget never fetches usage itself — zero token cost.** It only mirrors this
+   cache, which Claude Code refreshes on its own while a session is active.
+   `SessionUsageService` watches the file with a `DispatchSource` vnode source (re-armed
+   across Claude Code's atomic replaces) so the gauge updates the instant the cache
+   changes, with a 60s safety timer. When the CLI is idle the value holds (correct — idle
+   doesn't spend the window) and the UI marks it "as of &lt;time&gt;" / dims the stale %
+   rather than implying it's live. Never add a mechanism that polls Anthropic on a fixed
+   clock regardless of session activity — that would spend tokens while idle, which the
+   design deliberately avoids. (Empirically verified: the cache refreshes when you
+   submit a prompt in an interactive session, **not** from a headless `claude -p` run and
+   not during long tool-only turns — so a scheduled `claude -p` "refresher" would spend
+   tokens for zero effect. Don't build one.)
+2. **Token & cost** — parsed from `~/.claude/projects/**/*.jsonl`. Assistant responses
+   carry a `usage` block; events are de-duplicated (by message + request id so resumed
+   sessions aren't double-counted), rolled up by day and model, and priced with a local
+   table (`Pricing.swift`). Costs are **estimates**.
+
+## Tech stack
+
+- **Swift 6** (strict concurrency), built as a **Swift Package** executable — no Xcode
+  project required. Opening the package in Xcode works too.
+- **SwiftUI** `MenuBarExtra` (`.menuBarExtraStyle(.window)`) + **Swift Charts**.
+- **AppKit** only where needed: `NSApplicationDelegateAdaptor` sets
+  `.setActivationPolicy(.accessory)` to hide the Dock icon.
+- **CoreGraphics** for the app-icon generator (`scripts/make-icon.swift`).
+- Targets **macOS 14+**.
+
+## Commands
+
+- `swift build` — debug build
+- `swift run ClaudeUsageWidget` — run in the foreground (quit from the menu)
+- `swift run ClaudeUsageWidget --dump` — headless: print session limits + local rollup and
+  exit (no UI). Use this to verify parsers without launching the menu-bar app.
+- `./scripts/bundle-app.sh` — release build wrapped in `dist/ClaudeUsageWidget.app`
+  (menu-bar only, with icon). See README for install / login-item steps.
+- `./scripts/make-icon.sh` — regenerate `assets/AppIcon.icns` from the CoreGraphics
+  generator.
+
+## Architecture
+
+Keep the three concerns separate:
+
+- **Reading/parsing** (pure, `Sendable`, off the main actor): `LogParser`,
+  `SessionUsageReader`, `DateUtil`, `Pricing`.
+- **State** (`@MainActor` `ObservableObject`s that publish snapshots): `UsageStore`
+  (token logs, on a 15s timer), `SessionUsageService` (session cache, file-watched via
+  `DispatchSource` + 60s safety timer).
+- **Views** (presentational SwiftUI): `ContentView`, `MenuBarLabel`, `Theme` (`RingGauge`,
+  `WindowRow`), plus formatting in `Formatters`.
+
+Value/model types live in `Models.swift` and `SessionUsage.swift`. `DumpMode` powers
+`--dump`. See the README's layout table for the full file list.
+
+## SwiftUI & macOS conventions
+
+### `MenuBarExtra` — the big trap
+
+- **Never put a `TimelineView`, animation, or any continuously-changing content in the
+  `MenuBarExtra` *label*.** Doing so makes SwiftUI re-set the status-item image every tick
+  → `NSStatusItem._adjustLength` re-layout → re-triggers `MenuBarExtraHost.requestUpdate`
+  in a tight loop that **pins the main thread at ~100% CPU** (beachball; Quit stops
+  responding; async work can't publish). The label must render the *current* snapshot
+  statically and update only when its `ObservableObject` republishes.
+- Per-second UI (e.g. the live reset countdown) belongs in the **popover** content, not the
+  label. A `TimelineView` there is fine — it only runs while the popover is open.
+- Drive periodic refresh from a `Timer` on the service, and let SwiftUI re-render off the
+  `@Published` change — not off a view-side ticker in the label.
+
+### Concurrency (Swift 6 strict)
+
+- State objects are `@MainActor final class … : ObservableObject`. Do file IO / parsing in
+  `Task.detached(priority: .utility)` and assign results back on the main actor.
+- Types passed across actor boundaries must be `Sendable`. Note formatters
+  (`ISO8601DateFormatter`, `DateFormatter`) are **not** `Sendable` — construct them inside
+  the detached work (see `LogParser.makeDateParser()`), don't hold them as shared state.
+- `start()` on the services is **idempotent** (guarded by a `started` flag) so it can be
+  called from multiple `.onAppear`s (menu-bar label at launch + popover on open) without
+  stacking timers. Kick data loading at launch, not only when the popover first opens.
+
+### Components & style
+
+- **Functional/declarative SwiftUI only.** Small, composable views; prefer `private`
+  computed-property view sections over one giant `body`.
+- Prefer **value types** (`struct`, `enum`) for models; keep them `Sendable`.
+- Keep business logic (parsing, pricing, severity) **out of views** so it's unit-testable
+  and reusable by `--dump`.
+- Watch **CSS-style selector collisions' Swift equivalent**: don't let a general modifier on
+  a container silently fight a specific one on a child. Be explicit with spacing/padding.
+- Reference the plan's own **severity** (`UsageSeverity`) for color, never hard-code
+  green/orange/red at call sites — go through `severity.color` in `Theme.swift`.
+
+### Robustness notes
+
+- Claude Code's cache timestamps use microsecond precision + explicit offsets
+  (`…640741+00:00`), which `ISO8601DateFormatter` rejects. `DateUtil.parseISO` strips and
+  retries — reuse it, don't add another ad-hoc parser.
+- Because `resets_at` is absolute, always derive countdowns from it against `now`; never
+  assume the cache is fresh.
+
+## Cost / pricing
+
+Prices live in `Pricing.swift` (USD per 1M tokens), matched by **substring of the model id**
+so version bumps keep working. Cache-creation tokens use a single "cache write" rate. Edit
+that file to keep rates current or add models. All dollar figures from logs are estimates;
+only the `/usage`-sourced session/weekly numbers are authoritative.
+
+## App icon
+
+The icon *is* the product's signature element: the session ring gauge, its arc sweeping the
+severity scale (emerald → amber → coral) on a warm charcoal tile. It's generated from code
+(`scripts/make-icon.swift`, CoreGraphics) → `assets/AppIcon.icns` → bundled by
+`bundle-app.sh` (`CFBundleIconFile = AppIcon`). Change the icon by editing the generator and
+re-running `./scripts/make-icon.sh`, not by hand-editing PNGs.
+
+## Git
+
+Personal local project. Don't `git commit`, `git push`, or create/publish branches unless
+explicitly asked — make changes locally and wait for an explicit instruction.

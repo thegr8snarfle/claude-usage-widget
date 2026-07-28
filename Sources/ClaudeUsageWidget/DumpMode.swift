@@ -1,0 +1,37 @@
+import Foundation
+
+/// Headless summary printed by `--dump`: the live session limits first (what the
+/// user most wants), then the local token/cost rollup. Handy for verifying the
+/// parsers without launching the menu-bar UI.
+enum DumpMode {
+    static func run() {
+        printSessionUsage()
+        print()
+        LogParser().dumpSummary()
+    }
+
+    private static func printSessionUsage() {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".claude.json")
+
+        print("Session / plan limits (from ~/.claude.json — same data as /usage)")
+        print(String(repeating: "-", count: 56))
+
+        guard let snap = SessionUsageReader.read(url) else {
+            print("  Could not read ~/.claude.json")
+            return
+        }
+        if !snap.isConnected {
+            print("  No cached usage yet — run /usage in Claude Code once.")
+            return
+        }
+        for w in snap.windows {
+            let reset = w.resetsAt.map { "resets in \(Fmt.countdown(to: $0)) (\(Fmt.clockTime($0)))" } ?? "no reset"
+            print("  \(w.label)")
+            print("    \(Int(w.percent.rounded()))% · \(w.severity.rawValue) · \(w.capDescription) · \(reset)")
+        }
+        if let fetched = snap.fetchedAt {
+            print("  cache fetched \(Fmt.relative(fetched))\(snap.isStale() ? " (stale)" : "")")
+        }
+    }
+}
