@@ -1,9 +1,17 @@
 import SwiftUI
 import Charts
+import UserNotifications
 
 struct ContentView: View {
     @EnvironmentObject private var store: UsageStore
     @EnvironmentObject private var session: SessionUsageService
+
+    @AppStorage(AlertSettings.Key.enabled) private var alertsEnabled = true
+    @AppStorage(AlertSettings.Key.tiersCSV) private var tiersCSV = "80,95"
+    @AppStorage(AlertSettings.Key.session) private var alertSession = true
+    @AppStorage(AlertSettings.Key.weekly) private var alertWeekly = true
+    @State private var alertsExpanded = false
+    @State private var notifyDenied = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -13,6 +21,7 @@ struct ContentView: View {
             Divider()
             localActivity
             Divider()
+            alertsSection
             footer
         }
         .padding(14)
@@ -76,6 +85,67 @@ struct ContentView: View {
         } else {
             notConnectedCard
         }
+    }
+
+    // MARK: Alerts settings
+
+    private var tierSet: Set<Int> { Set(AlertSettings.parseTiers(tiersCSV)) }
+
+    private func toggleTier(_ t: Int) {
+        var s = tierSet
+        if s.contains(t) { s.remove(t) } else { s.insert(t) }
+        tiersCSV = AlertSettings.csv(from: s)
+    }
+
+    private func refreshNotifyStatus() {
+        guard UsageNotifier.isBundled else { return }
+        UNUserNotificationCenter.current().getNotificationSettings { s in
+            let denied = s.authorizationStatus == .denied
+            Task { @MainActor in notifyDenied = denied }
+        }
+    }
+
+    @ViewBuilder
+    private var alertsSection: some View {
+        DisclosureGroup(isExpanded: $alertsExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Enable usage alerts", isOn: $alertsEnabled)
+                    .font(.callout)
+
+                if alertsEnabled {
+                    Text("Notify when a window crosses")
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        ForEach(AlertSettings.candidateTiers, id: \.self) { tier in
+                            let on = tierSet.contains(tier)
+                            Button("\(tier)%") { toggleTier(tier) }
+                                .buttonStyle(.plain)
+                                .font(.caption.monospacedDigit())
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(on ? Color.accentColor.opacity(0.25) : Color.secondary.opacity(0.12),
+                                            in: Capsule())
+                                .overlay(Capsule().strokeBorder(on ? Color.accentColor : .clear, lineWidth: 1))
+                        }
+                    }
+                    HStack(spacing: 16) {
+                        Toggle("Session", isOn: $alertSession)
+                        Toggle("Weekly", isOn: $alertWeekly)
+                    }
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+
+                    if notifyDenied {
+                        Text("Notifications are off — enable them in System Settings › Notifications.")
+                            .font(.caption2).foregroundStyle(.orange)
+                    }
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            Label("Alerts", systemImage: "bell.badge")
+                .font(.subheadline.weight(.semibold))
+        }
+        .onAppear(perform: refreshNotifyStatus)
     }
 
     /// Corner status: "Live" (green) while Claude Code is actively refreshing the

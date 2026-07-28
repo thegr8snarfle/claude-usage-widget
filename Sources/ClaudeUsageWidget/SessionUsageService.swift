@@ -58,12 +58,35 @@ final class SessionUsageService: ObservableObject {
         if let result {
             snapshot = result
             lastReadFailed = false
+            evaluateAlerts(for: result.windows)
         } else {
             lastReadFailed = true
         }
     }
 
     var isConnected: Bool { snapshot.isConnected }
+
+    /// Fire any usage-limit toasts newly crossed by this snapshot. Pure decision
+    /// lives in `AlertEvaluator`; here we just read settings, persist fired keys,
+    /// and post. Runs on every refresh — cheap, and the fired-key set dedupes.
+    private func evaluateAlerts(for windows: [UsageWindow]) {
+        let d = UserDefaults.standard
+        guard AlertSettings.enabled(d) else { return }
+        let config = AlertConfig(
+            tiers: AlertSettings.tiers(d),
+            session: AlertSettings.session(d),
+            weekly: AlertSettings.weekly(d)
+        )
+        let (alerts, fired) = AlertEvaluator.evaluate(
+            windows: windows,
+            config: config,
+            alreadyFired: AlertSettings.firedKeys(d)
+        )
+        AlertSettings.setFiredKeys(fired, d)
+        for a in alerts {
+            UsageNotifier.shared.post(title: a.title, body: a.body, identifier: a.identifier)
+        }
+    }
 
     // MARK: - File watching
 

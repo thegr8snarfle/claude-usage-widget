@@ -55,5 +55,11 @@ cat > "${APP}/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# Ad-hoc code signature. UNUserNotificationCenter refuses to deliver from a fully
+# unsigned app ("Notifications are not allowed"); an ad-hoc signature (`-`) gives the
+# bundle a stable identity and is enough for local notifications (no notarization).
+echo "-> Ad-hoc signing (for notifications)..."
+codesign --force --sign - "${APP}"
+
 echo "Built ${APP}"
 echo "Run it:  open \"${APP}\""

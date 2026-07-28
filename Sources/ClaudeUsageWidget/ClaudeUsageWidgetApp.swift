@@ -34,9 +34,12 @@ struct ClaudeUsageWidgetApp: App {
     }
 }
 
-/// Hides the Dock icon so this behaves like a proper menu-bar utility.
+/// Hides the Dock icon so this behaves like a proper menu-bar utility, and sets up
+/// usage-limit notifications.
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
+        AlertSettings.registerDefaults()
+        UsageNotifier.shared.requestAuthorization()
     }
 }
