@@ -258,7 +258,7 @@ struct ContentView: View {
                 .font(.caption2).foregroundStyle(.secondary)
             Spacer()
             Button("Refresh") {
-                Task { await session.refresh(); await store.refresh() }
+                Task { await session.runProbe(); await session.refresh(); await store.refresh() }
             }
             .controlSize(.small)
             Button("Quit") { NSApplication.shared.terminate(nil) }

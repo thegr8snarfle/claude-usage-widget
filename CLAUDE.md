@@ -33,18 +33,29 @@ Two independent **local** sources — no network calls, no auth, no API access:
    absolute, the reset countdown stays accurate even if the cache is briefly stale;
    `fetchedAtMs` surfaces the cache age. Mapping lives in `SessionUsageReader.swift`.
 
-   **The widget never fetches usage itself — zero token cost.** It only mirrors this
-   cache, which Claude Code refreshes on its own while a session is active.
    `SessionUsageService` watches the file with a `DispatchSource` vnode source (re-armed
-   across Claude Code's atomic replaces) so the gauge updates the instant the cache
-   changes, with a 60s safety timer. When the CLI is idle the value holds (correct — idle
-   doesn't spend the window) and the UI marks it "as of &lt;time&gt;" / dims the stale %
-   rather than implying it's live. Never add a mechanism that polls Anthropic on a fixed
-   clock regardless of session activity — that would spend tokens while idle, which the
-   design deliberately avoids. (Empirically verified: the cache refreshes when you
-   submit a prompt in an interactive session, **not** from a headless `claude -p` run and
-   not during long tool-only turns — so a scheduled `claude -p` "refresher" would spend
-   tokens for zero effect. Don't build one.)
+   across Claude Code's atomic replaces) with a 60s safety timer. **But the cache itself
+   only refreshes ~hourly** (or when you run `/usage`), so the file-watch alone leaves the
+   session gauge looking frozen mid-session. The cache is therefore the source for the
+   weekly/dollar windows and a fallback — not the live session number.
+
+   The live session number comes from an **active probe** (`UsageProbe` +
+   `SessionUsageService.runProbe`): while an interactive session is running, the widget
+   runs `claude -p "/usage"` every ~7 min (and on popover open / Refresh), parses
+   `Current session: NN% used · resets …`, and overrides the cache's session window with
+   it. **This is still zero token cost** — `claude -p "/usage"` prints usage without a
+   billable model turn (empirically verified: adds zero billable events). Key constraints
+   to preserve if you touch this:
+   - **Gate on an active session.** `UsageProbe.sessionActive()` returns true only when a
+     `claude` process holds a controlling TTY (the REPL; daemons/`bg-*`/our own `-p` probe
+     have none). Never probe when the CLI is idle — usage isn't changing then anyway.
+   - **Never leave transcript clutter.** Each probe spawns a throwaway CLI session; point
+     it at a fixed working dir and purge those transcripts (`purgeProbeTranscripts`).
+   - **Never poll Anthropic's API directly on a clock.** The only outbound call is the
+     local `claude` CLI, and only while a session is live.
+
+   When the CLI is idle the value holds (correct — idle doesn't spend the window) and the
+   UI marks it "as of &lt;time&gt;" / dims the stale % rather than implying it's live.
 2. **Token & cost** — parsed from `~/.claude/projects/**/*.jsonl`. Assistant responses
    carry a `usage` block; events are de-duplicated (by message + request id so resumed
    sessions aren't double-counted), rolled up by day and model, and priced with a local

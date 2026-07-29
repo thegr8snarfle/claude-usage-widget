@@ -24,6 +24,9 @@ struct ClaudeUsageWidgetApp: App {
                 .onAppear {
                     store.start()
                     session.start()
+                    // Opening the popover triggers an immediate fresh probe (free,
+                    // and gated on an active session) so the hero is current on open.
+                    Task { await session.runProbe() }
                 }
         } label: {
             MenuBarLabel()

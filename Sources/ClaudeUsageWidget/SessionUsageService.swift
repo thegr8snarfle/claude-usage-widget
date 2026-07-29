@@ -14,14 +14,25 @@ final class SessionUsageService: ObservableObject {
     @Published private(set) var snapshot = SessionUsageSnapshot.empty
     @Published private(set) var lastReadFailed = false
 
+    /// Latest true session reading from `claude -p "/usage"`, when we have one. It
+    /// overrides the (stale) cache's session window in every snapshot we publish.
+    @Published private(set) var live: ProbeResult?
+
     /// Safety-net re-read cadence. The file-watch is the primary trigger; this
     /// just covers missed vnode events (rare) and keeps "as of" text honest.
     let refreshInterval: TimeInterval = 60
 
+    /// How often to actively re-fetch true `/usage` while a CLI session is live.
+    /// Free (no billable turn), but we still gate on an active session so nothing
+    /// runs while the CLI is idle.
+    let probeInterval: TimeInterval = 7 * 60
+
     private let configURL: URL
     private var timer: Timer?
+    private var probeTimer: Timer?
     private var watch: DispatchSourceFileSystemObject?
     private var started = false
+    private var probing = false
 
     init(configURL: URL? = nil) {
         self.configURL = configURL
@@ -35,18 +46,43 @@ final class SessionUsageService: ObservableObject {
         guard !started else { return }
         started = true
         Task { await refresh() }
+        Task { await runProbe() }   // immediate freshness if a session is already live
         armWatch()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: refreshInterval, repeats: true) { [weak self] _ in
             Task { await self?.refresh() }
+        }
+        probeTimer?.invalidate()
+        probeTimer = Timer.scheduledTimer(withTimeInterval: probeInterval, repeats: true) { [weak self] _ in
+            Task { await self?.runProbe() }
         }
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
+        probeTimer?.invalidate()
+        probeTimer = nil
         cancelWatch()
         started = false
+    }
+
+    /// Ask the CLI for true `/usage` — but only while an interactive session is
+    /// live (idle CLI ⇒ usage isn't changing, so we don't spawn anything). On a
+    /// good read we re-merge and re-evaluate alerts on the fresh number. Reentrancy
+    /// is guarded so an open popover + timer tick can't overlap two probes.
+    func runProbe() async {
+        guard !probing else { return }
+        probing = true
+        defer { probing = false }
+
+        let active = await Task.detached(priority: .utility) { UsageProbe.sessionActive() }.value
+        guard active else { return }
+        let result = await Task.detached(priority: .utility) { UsageProbe.fetch() }.value
+        if let result {
+            live = result
+            await refresh()
+        }
     }
 
     func refresh() async {
@@ -56,12 +92,45 @@ final class SessionUsageService: ObservableObject {
         }.value
 
         if let result {
-            snapshot = result
+            let snap = merged(result)
+            snapshot = snap
             lastReadFailed = false
-            evaluateAlerts(for: result.windows)
+            evaluateAlerts(for: snap.windows)
         } else {
             lastReadFailed = true
+            // Cache unreadable, but a live probe can still drive the session hero.
+            if let snap = liveOnlySnapshot() {
+                snapshot = snap
+                evaluateAlerts(for: snap.windows)
+            }
         }
+    }
+
+    /// Overlay the fresh probe reading on the cache snapshot: the true session
+    /// window replaces the cache's (stale) one, weekly/dollar windows are kept from
+    /// the cache, and `fetchedAt` becomes the probe time so the "Live" pill is honest.
+    private func merged(_ base: SessionUsageSnapshot) -> SessionUsageSnapshot {
+        guard let live else { return base }
+        var windows = base.windows.filter { $0.kind != "five_hour" && !$0.isPrimary }
+        windows.insert(sessionWindow(from: live), at: 0)
+        return SessionUsageSnapshot(windows: windows, fetchedAt: live.fetchedAt)
+    }
+
+    private func liveOnlySnapshot() -> SessionUsageSnapshot? {
+        guard let live else { return nil }
+        return SessionUsageSnapshot(windows: [sessionWindow(from: live)], fetchedAt: live.fetchedAt)
+    }
+
+    private func sessionWindow(from live: ProbeResult) -> UsageWindow {
+        UsageWindow(
+            kind: "five_hour",
+            label: "Session · 5-hour window",
+            percent: live.percent,
+            severity: UsageSeverity.resolve(percent: live.percent, raw: nil),
+            resetsAt: live.resetsAt,
+            limitDollars: nil, usedDollars: nil, remainingDollars: nil,
+            isPrimary: true
+        )
     }
 
     var isConnected: Bool { snapshot.isConnected }

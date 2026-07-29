@@ -25,11 +25,12 @@ project required.
 
 Two independent local sources, no network calls or auth:
 
-1. **Session & weekly limits** — read from `~/.claude.json` →
-   `cachedUsageUtilization.utilization`. This is Claude Code's *own cache* of the
-   `/usage` response (session percent, `resets_at`, severity, dollar caps). Because
-   `resets_at` is an absolute timestamp, the **reset countdown stays accurate even
-   if the cache is briefly stale**; the widget shows how old the cache is.
+1. **Session & weekly limits** — the weekly/dollar windows come from `~/.claude.json` →
+   `cachedUsageUtilization.utilization` (Claude Code's *own cache* of the `/usage`
+   response). That cache only refreshes ~hourly, so the **live session number** is fetched
+   directly by running `claude -p "/usage"` while a session is active — free, no API access
+   (see [How it refreshes](#how-it-refreshes-and-why-its-free)). Because `resets_at` is an
+   absolute timestamp, the reset countdown stays accurate regardless.
 2. **Token & cost** — parsed from `~/.claude/projects/**/*.jsonl`. Assistant
    responses carry a `usage` block (input / output / cache-creation / cache-read
    tokens); events are de-duplicated (by message + request id, so resumed sessions
@@ -123,23 +124,33 @@ fields), `utilization.limits[]` (per-window `severity`, `is_active`), the
 
 ### How it refreshes (and why it's free)
 
-The widget **never fetches usage itself** — it only mirrors Claude Code's cache.
-`SessionUsageService` watches `~/.claude.json` with a `DispatchSource` file-watch, so
-the gauge updates the moment Claude Code rewrites the cache (re-armed across the
-atomic file replaces Claude Code does), with a 60s timer as a safety net.
+There's a catch with the cache alone: `cachedUsageUtilization` only refreshes roughly
+**hourly** (or when you run `/usage`), so a widget that just mirrored it looks frozen
+mid-session. To stay live, the widget **actively asks the CLI** for the true number.
 
-Claude Code refreshes that cache **as you interact with an active session** — in
-practice, each time you submit a prompt. (Verified: the cache updates on prompt
-submission, but *not* during long tool-only stretches, and *not* from a headless
-`claude -p` run — so there's no point polling it awake; only real interactive use or
-`/usage` refreshes it.) That's exactly when you're watching the toolbar, so the gauge
-stays current while you work.
+Two mechanisms work together:
 
-When you stop interacting the numbers hold at their last value — which is correct, since
-idle time doesn't consume the window — and the UI says so: the popover shows a green
-**"Live"** pill when the cache is fresh and **"as of &lt;time&gt;"** once it's older than
-~10 min, and the menu-bar % dims when stale so a held number never masquerades as
-real-time. This keeps the widget at **zero token cost**: it never calls Anthropic itself.
+1. **Active probe (the live number).** While an interactive Claude Code session is
+   running, `SessionUsageService` runs `claude -p "/usage"` every ~7 minutes (and on
+   popover open / Refresh), parses `Current session: NN% used · resets …`, and shows
+   *that* — overriding the stale cache's session window. This is the authoritative,
+   current value.
+2. **Cache file-watch (weekly + fallback).** A `DispatchSource` watch on `~/.claude.json`
+   (re-armed across Claude Code's atomic replaces, 60s safety timer) still supplies the
+   weekly/dollar windows and is the fallback when no session is active.
+
+**Still zero token cost.** `claude -p "/usage"` prints the current usage without adding a
+billable model turn — it's free (verified: it adds zero billable events). It does spawn a
+throwaway CLI session, so the widget points each probe at a fixed working directory and
+**purges those transcripts** (`UsageProbe.purgeProbeTranscripts`) — no clutter in your real
+project dirs. And it only probes **while a session is live** (detected by a `claude` process
+holding a controlling TTY), so nothing runs when the CLI is idle.
+
+When you stop interacting the numbers hold at their last value — correct, since idle time
+doesn't consume the window — and the UI says so: the popover shows a green **"Live"** pill
+while probing keeps it fresh and **"as of &lt;time&gt;"** once it's older than ~10 min, and
+the menu-bar % dims when stale so a held number never masquerades as real-time. The widget
+never calls Anthropic's API directly — only the local `claude` CLI, for free.
 
 ## Layout
 
@@ -147,7 +158,8 @@ real-time. This keeps the widget at **zero token cost**: it never calls Anthropi
 | --- | --- |
 | `SessionUsage.swift` | `UsageWindow` / `SessionUsageSnapshot` / `UsageSeverity` — the `/usage` model |
 | `SessionUsageReader.swift` | Decodes `cachedUsageUtilization` from `~/.claude.json` |
-| `SessionUsageService.swift` | `ObservableObject` that file-watches the cache (+ 60s safety timer) |
+| `UsageProbe.swift` | Active `claude -p "/usage"` fetch: session detection, parse, transcript purge |
+| `SessionUsageService.swift` | `ObservableObject` that probes (7 min, gated) + file-watches the cache |
 | `LogParser.swift` | Reads/decodes transcripts, de-dups, and aggregates (pure functions) |
 | `Models.swift` | Token value types: `UsageEvent`, `DailyUsage`, `UsageTotals`, `ModelUsage` |
 | `Pricing.swift` | Editable per-model pricing table + display names |
