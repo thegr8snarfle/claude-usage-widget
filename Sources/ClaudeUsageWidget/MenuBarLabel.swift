@@ -1,15 +1,20 @@
 import SwiftUI
 
-/// Glanceable menu-bar readout. Primary: session usage % and time-to-reset
-/// (the "running" number the user watches). Falls back to today's estimated
-/// cost when no session usage is cached yet.
+/// Glanceable menu-bar readout: a severity-tinted gauge icon + session usage %.
+/// Falls back to today's estimated cost when no session usage is cached yet.
+///
+/// Kept deliberately NARROW. The menu bar is a shared, space-constrained strip;
+/// when it fills up (very easily on notched Macs, or when macOS inserts its own
+/// items like the screen-recording "Stop" control) the system HIDES wide
+/// third-party status items to reclaim room — and there's no API to opt out. So
+/// the reset countdown lives in the popover, not here, and severity rides on the
+/// icon color so the readout stays meaningful even at minimum width.
 ///
 /// IMPORTANT: no `TimelineView` here. Driving per-tick updates from a
 /// `MenuBarExtra` label makes SwiftUI re-set the status-item image on every
 /// tick, which re-triggers `MenuBarExtraHost.requestUpdate` in a tight loop and
 /// pins the main thread at ~100% CPU (beachball). Instead this view just renders
-/// the current snapshot; `SessionUsageService` republishes every ~10s, which is
-/// plenty for a coarse "2h" / "45m" countdown.
+/// the current snapshot; `SessionUsageService` republishes as data changes.
 struct MenuBarLabel: View {
     @EnvironmentObject private var session: SessionUsageService
     @EnvironmentObject private var store: UsageStore
@@ -29,17 +34,16 @@ struct MenuBarLabel: View {
     private var content: some View {
         if let s = session.snapshot.session {
             // When the cache is older than the CLI's own refresh cadence, the % may
-            // no longer be current (the CLI isn't running) — dim it so a frozen value
-            // never reads as live. The countdown stays accurate regardless.
+            // no longer be current (the CLI isn't running) — dim it and drop the
+            // severity color so a frozen value never reads as live.
             let stale = session.snapshot.isStale(threshold: 10 * 60)
+            let tint = stale ? AnyShapeStyle(.secondary) : AnyShapeStyle(s.severity.color)
             HStack(spacing: 4) {
                 Image(systemName: "gauge.medium")
+                    .foregroundStyle(tint)
                 Text("\(Int(s.percent.rounded()))%")
                     .monospacedDigit()
-                    .foregroundStyle(stale ? AnyShapeStyle(.secondary) : AnyShapeStyle(s.severity.color))
-                Text("· \(Fmt.countdownShort(to: s.resetsAt, now: Date()))")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(tint)
             }
             .opacity(stale ? 0.6 : 1)
         } else {
