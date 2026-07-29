@@ -1,5 +1,9 @@
 # Claude Usage Widget
 
+<p align="center">
+  <img src="./assets/screenshot.png" alt="Claude Usage Widget popover" width="440">
+</p>
+
 A native **macOS menu-bar app** that shows a live visualization of your Claude Code
 usage. Its centerpiece is your **current session usage and time until reset** — the same
 numbers `/usage` shows — with a token/cost breakdown underneath, and optional **desktop
