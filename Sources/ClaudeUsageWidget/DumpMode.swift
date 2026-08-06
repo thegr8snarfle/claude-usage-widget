@@ -17,6 +17,14 @@ enum DumpMode {
         print("Session / plan limits (from ~/.claude.json — same data as /usage)")
         print(String(repeating: "-", count: 56))
 
+        if let account = AccountReader.read(url) {
+            var line = "  Account: \(account.summary)"
+            if let who = account.displayName { line += " · \(who)" }
+            if let id = account.planID { line += " · \(id)" }
+            print(line)
+            if account.hasExtraUsageEnabled { print("  Extra usage: enabled") }
+        }
+
         guard let snap = SessionUsageReader.read(url) else {
             print("  Could not read ~/.claude.json")
             return

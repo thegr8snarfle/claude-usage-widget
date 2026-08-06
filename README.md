@@ -144,6 +144,12 @@ Two independent local sources — **no network calls from the app, no API keys, 
    That cache only refreshes ~hourly, so the **live session number** is fetched directly by
    running `claude -p "/usage"` while a session is active. Because `resets_at` is an
    absolute timestamp, the reset countdown stays accurate regardless.
+   The **plan** behind those limits is read from the same file's `oauthAccount`
+   (`organizationType` → Pro / Max / Team / Enterprise, plus `billingType`). It's shown as a
+   chip in the header, and when there's no subscription behind the CLI — signed out, or
+   API/console billing, which has no sliding windows — the gauges, weekly rows, and alerts
+   are hidden in favor of a card explaining which case you're in. Nothing reads the Keychain
+   (that would raise a system prompt).
 2. **Token & cost.** Parsed from `~/.claude/projects/**/*.jsonl`. Assistant responses carry
    a `usage` block (input / output / cache-creation / cache-read tokens); events are
    de-duplicated (by message + request id, so resumed sessions aren't double-counted),
@@ -424,6 +430,8 @@ rates current or add models.
 | `SessionUsage.swift` | `UsageWindow` / `SessionUsageSnapshot` / `UsageSeverity` — the `/usage` model |
 | `SessionUsageReader.swift` | Decodes `cachedUsageUtilization` from `~/.claude.json` |
 | `UsageProbe.swift` | Active `claude -p "/usage"` fetch: session detection, parse, transcript purge |
+| `AccountInfo.swift` | Plan/auth model: `Auth` (subscription / API / signed-out) + plan-name mapping |
+| `AccountReader.swift` | Reads `oauthAccount` from `~/.claude.json` (plan, billing type, display name) |
 | `AppInfo.swift` | Bundle identifier (with a `swift run` fallback), used to namespace files under `~/Library` |
 | `SessionUsageService.swift` | `@MainActor ObservableObject`: probes (7 min, gated) + file-watches the cache, publishes the snapshot, fires alerts |
 | `AlertSettings.swift` | `UserDefaults` keys + defaults for the alerts feature |

@@ -18,6 +18,10 @@ final class SessionUsageService: ObservableObject {
     /// overrides the (stale) cache's session window in every snapshot we publish.
     @Published private(set) var live: ProbeResult?
 
+    /// Who's signed in and on what plan. Nil until the first read completes;
+    /// `.unauthenticated` once we know there's no cached login.
+    @Published private(set) var account: AccountInfo?
+
     /// Safety-net re-read cadence. The file-watch is the primary trigger; this
     /// just covers missed vnode events (rare) and keeps "as of" text honest.
     let refreshInterval: TimeInterval = 60
@@ -90,6 +94,13 @@ final class SessionUsageService: ObservableObject {
         let result = await Task.detached(priority: .utility) {
             SessionUsageReader.read(url)
         }.value
+
+        // Same file, same watch — so the plan stays current for free.
+        if let acct = await Task.detached(priority: .utility, operation: {
+            AccountReader.read(url)
+        }).value {
+            account = acct
+        }
 
         if let result {
             let snap = merged(result)

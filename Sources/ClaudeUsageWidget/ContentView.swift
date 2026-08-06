@@ -16,23 +16,47 @@ struct ContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
-            sessionHero
-            weeklySection
+            // Plan-limit instrumentation is meaningless without a subscription, so
+            // it collapses entirely when signed out / on API billing. Local activity
+            // is log-derived and stays — still true regardless of auth.
+            if showsPlanInstrumentation {
+                sessionHero
+                weeklySection
+            } else {
+                signedOutCard
+            }
             Divider()
             localActivity
-            Divider()
-            alertsSection
+            if showsPlanInstrumentation {
+                Divider()
+                alertsSection
+            }
             footer
         }
         .padding(14)
     }
 
+    /// Gauges only make sense on a subscription. While `account` is still nil
+    /// (first read in flight) assume yes, so launch doesn't flash the signed-out
+    /// card before the profile has been read.
+    private var showsPlanInstrumentation: Bool {
+        session.account.map(\.isSubscription) ?? true
+    }
+
     // MARK: Header
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 6) {
             Label("Claude Usage", systemImage: "gauge.medium")
                 .font(.headline)
+            // The plan this account is on — the context every number below is
+            // relative to.
+            if let account = session.account, let plan = account.planName {
+                Text(plan)
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(.quaternary, in: Capsule())
+            }
             Spacer()
             // Only spin during the very first load, before we've either
             // connected or recorded a read failure. (Explicit parentheses:
@@ -168,10 +192,38 @@ struct ContentView: View {
     }
 
     private var notConnectedCard: some View {
+        infoCard(
+            title: "No session usage cached yet",
+            icon: "gauge.medium",
+            body: "Run `/usage` in Claude Code once so it caches your session and weekly limits. This widget reads that cache from `~/.claude.json`."
+        )
+    }
+
+    /// Shown when there's no subscription behind the CLI — either nobody is signed
+    /// in, or this machine bills through the API/console, which has no session or
+    /// weekly windows to display at all.
+    @ViewBuilder
+    private var signedOutCard: some View {
+        if session.account?.auth == .apiOrConsole {
+            infoCard(
+                title: "API billing — no plan limits",
+                icon: "key",
+                body: "This machine bills Claude Code through the API/console, which is usage-based and has no 5-hour or weekly windows. Local activity below is still tracked."
+            )
+        } else {
+            infoCard(
+                title: "Not signed in to Claude Code",
+                icon: "person.crop.circle.badge.questionmark",
+                body: "Run `claude` in a terminal and log in. Once you're signed in, your plan's session and weekly limits show up here."
+            )
+        }
+    }
+
+    private func infoCard(title: String, icon: String, body: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("No session usage cached yet", systemImage: "gauge.medium")
+            Label(title, systemImage: icon)
                 .font(.subheadline.weight(.semibold))
-            Text("Run `/usage` in Claude Code once so it caches your session and weekly limits. This widget reads that cache from `~/.claude.json`.")
+            Text(body)
                 .font(.caption).foregroundStyle(.secondary)
             if session.lastReadFailed {
                 Text("Couldn't read ~/.claude.json.")
