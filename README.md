@@ -26,7 +26,9 @@ required.
 - **Session gauge (the hero)** — a ring showing your current **5-hour session %**, a
   **live countdown to reset**, the reset wall-clock time, and the cap (dollar amount on
   dollar-metered plans, otherwise the 100% mark). Colored by the plan's own severity
-  (normal / warning / critical).
+  (normal / warning / critical). Shown only when the account actually reports a rolling
+  session window — accounts that don't (API/console billing) get their weekly windows
+  instead of an empty gauge.
 - **Menu-bar readout** — a severity-tinted gauge icon + session `%` (e.g. `⏛ 89%`), kept
   deliberately narrow so macOS is less likely to hide it when the menu bar fills up (e.g.
   the screen-recording **Stop** control appearing); falls back to today's estimated cost if

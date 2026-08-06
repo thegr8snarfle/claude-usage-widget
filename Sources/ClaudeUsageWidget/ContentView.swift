@@ -64,6 +64,9 @@ struct ContentView: View {
             if session.snapshot.fetchedAt == nil && !session.lastReadFailed {
                 ProgressView().controlSize(.small)
             }
+            // Freshness lives here rather than inside the hero, so it stays visible
+            // for accounts whose hero is hidden.
+            statusPill
         }
     }
 
@@ -71,7 +74,11 @@ struct ContentView: View {
 
     @ViewBuilder
     private var sessionHero: some View {
-        if let s = session.snapshot.session {
+        // Three cases: a real session window; no session window but weekly ones
+        // (render those alone rather than claiming "not connected"); or nothing yet.
+        if !session.snapshot.supportsSessionWindow {
+            if session.snapshot.weekly.isEmpty { notConnectedCard }
+        } else if let s = session.snapshot.session {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 16) {
                     RingGauge(fraction: s.fraction, color: s.severity.color)
@@ -105,7 +112,6 @@ struct ContentView: View {
             }
             .padding(12)
             .background(s.severity.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-            .overlay(alignment: .topTrailing) { statusPill.padding(6) }
         } else {
             notConnectedCard
         }

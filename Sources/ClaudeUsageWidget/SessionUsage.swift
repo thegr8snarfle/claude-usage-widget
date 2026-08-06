@@ -49,6 +49,15 @@ struct SessionUsageSnapshot: Sendable {
     let windows: [UsageWindow]
     let fetchedAt: Date?
 
+    /// Whether this account reports a rolling session window at all.
+    ///
+    /// Set by the reader from the source data (`five_hour` present, or an active
+    /// `session` entry in `limits[]`) rather than derived from `windows` — the
+    /// windows array is exactly what callers gate on, so deriving it from there
+    /// would be circular. Accounts without one (API/console billing) must not be
+    /// shown a session gauge.
+    var supportsSessionWindow: Bool = true
+
     static let empty = SessionUsageSnapshot(windows: [], fetchedAt: nil)
 
     /// The 5-hour session window — what the user most wants to watch.

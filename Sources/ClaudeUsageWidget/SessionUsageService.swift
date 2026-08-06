@@ -122,14 +122,22 @@ final class SessionUsageService: ObservableObject {
     /// the cache, and `fetchedAt` becomes the probe time so the "Live" pill is honest.
     private func merged(_ base: SessionUsageSnapshot) -> SessionUsageSnapshot {
         guard let live else { return base }
+        // Don't synthesize a session window for an account that doesn't have one —
+        // that would resurrect the very gauge the reader just decided to hide.
+        guard base.supportsSessionWindow else { return base }
         var windows = base.windows.filter { $0.kind != "five_hour" && !$0.isPrimary }
         windows.insert(sessionWindow(from: live), at: 0)
-        return SessionUsageSnapshot(windows: windows, fetchedAt: live.fetchedAt)
+        return SessionUsageSnapshot(windows: windows, fetchedAt: live.fetchedAt,
+                                    supportsSessionWindow: true)
     }
 
     private func liveOnlySnapshot() -> SessionUsageSnapshot? {
         guard let live else { return nil }
-        return SessionUsageSnapshot(windows: [sessionWindow(from: live)], fetchedAt: live.fetchedAt)
+        // A probe that returned a "Current session: N%" line is itself proof the
+        // account has a session window, even though the cache was unreadable.
+        return SessionUsageSnapshot(windows: [sessionWindow(from: live)],
+                                    fetchedAt: live.fetchedAt,
+                                    supportsSessionWindow: true)
     }
 
     private func sessionWindow(from live: ProbeResult) -> UsageWindow {

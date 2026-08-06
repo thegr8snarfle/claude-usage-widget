@@ -50,8 +50,18 @@ enum SessionUsageReader {
             .map { Date(timeIntervalSince1970: $0 / 1000) }
 
         guard let u = raw.cachedUsageUtilization?.utilization else {
+            // No utilization block at all: we can't tell whether this account has a
+            // session window, so don't claim it doesn't.
             return SessionUsageSnapshot(windows: [], fetchedAt: fetchedAt)
         }
+
+        // Does this account have a rolling session window at all? Decided from the
+        // source data, before any window is built, so the UI can hide the gauge for
+        // accounts that simply don't have one (rather than showing an empty gauge).
+        let activeSessionLimit = u.limits?.contains {
+            ($0.kind == "session" || $0.group == "session") && ($0.is_active ?? true)
+        } ?? false
+        let supportsSession = (u.five_hour?.utilization != nil) || activeSessionLimit
 
         /// The window fields use raw bucket names (`five_hour`) but `limits[]`
         /// entries use normalized ones (`session`). Without this mapping the
@@ -106,6 +116,7 @@ enum SessionUsageReader {
             ), at: 0)
         }
 
-        return SessionUsageSnapshot(windows: windows, fetchedAt: fetchedAt)
+        return SessionUsageSnapshot(windows: windows, fetchedAt: fetchedAt,
+                                    supportsSessionWindow: supportsSession)
     }
 }
