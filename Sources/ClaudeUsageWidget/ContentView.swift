@@ -257,30 +257,46 @@ struct ContentView: View {
 
     private var localActivity: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Local activity · estimated from logs")
-                .font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("Local activity · estimated from logs")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Picker("", selection: $store.period) {
+                    ForEach(UsagePeriod.allCases, id: \.self) { p in
+                        Text(p.displayName).tag(p)
+                    }
+                }
+                .labelsHidden()
+                .controlSize(.small)
+                .fixedSize()
+            }
 
             HStack(spacing: 10) {
+                StatTile(title: store.period.tileTitle, value: Fmt.usd(store.totals.costUSD),
+                         sub: "\(Fmt.tokens(store.totals.totalTokens)) tok", tint: .accentColor)
                 StatTile(title: "Today", value: Fmt.usd(store.today.costUSD),
-                         sub: "\(Fmt.tokens(store.today.totalTokens)) tok", tint: .accentColor)
-                StatTile(title: "Last \(store.windowDays)d", value: Fmt.usd(store.totals.costUSD),
-                         sub: "\(Fmt.tokens(store.totals.totalTokens)) tok", tint: .blue)
+                         sub: "\(Fmt.tokens(store.today.totalTokens)) tok", tint: .blue)
                 StatTile(title: "Requests", value: "\(store.totals.eventCount)",
-                         sub: "\(store.windowDays)-day window", tint: .teal)
+                         sub: store.period.displayName.lowercased(), tint: .teal)
             }
 
             Chart(store.days) { day in
                 BarMark(
-                    x: .value("Day", day.date, unit: .day),
+                    x: .value("Bucket", day.date, unit: store.period.bucket),
                     y: .value("Cost", day.costUSD)
                 )
                 .foregroundStyle(Color.accentColor.gradient)
                 .cornerRadius(3)
             }
             .chartXAxis {
-                AxisMarks(values: .stride(by: .day, count: 3)) { _ in
+                // Axis granularity follows the bucket size, so hourly periods read
+                // as clock times and multi-day ones as dates.
+                AxisMarks(values: .stride(by: store.period.bucket,
+                                          count: store.period.axisStride)) { _ in
                     AxisGridLine()
-                    AxisValueLabel(format: .dateTime.day().month(.abbreviated))
+                    AxisValueLabel(format: store.period.bucket == .hour
+                                   ? .dateTime.hour()
+                                   : .dateTime.day().month(.abbreviated))
                 }
             }
             .chartYAxis {

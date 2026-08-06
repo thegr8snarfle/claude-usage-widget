@@ -37,8 +37,10 @@ required.
   only when present.
 - **Usage alerts** — optional macOS notifications when a window crosses a threshold you
   pick (e.g. 80%, 95%). See [Usage alerts](#usage-alerts-toasts).
-- **Local activity (secondary)** — stat tiles (today / 14-day / requests), a daily cost
-  chart, and a per-model breakdown, all estimated from local logs.
+- **Local activity (secondary)** — stat tiles, a cost chart, and a per-model breakdown,
+  all estimated from local logs, over a **reporting period you pick** (Session / Today /
+  7 days / 30 days). "Session" aligns to the plan's real 5-hour window rather than a
+  trailing five hours. The choice persists; the plan gauges above are unaffected.
 
 ## Requirements
 
@@ -120,8 +122,9 @@ Everything the UI shows comes from two `@MainActor ObservableObject`s:
    It also fires [usage alerts](#usage-alerts-toasts) after each snapshot.
 
 2. **`UsageStore`** — owns the token/cost breakdown, parsed from your transcript logs
-   (`~/.claude/projects/**/*.jsonl`) on a 15-second timer over a 14-day window. These are
-   local **estimates**, priced with a table in `Pricing.swift`.
+   (`~/.claude/projects/**/*.jsonl`) on a 15-second timer, over whichever **reporting
+   period** is selected (`UsagePeriod`). These are local **estimates**, priced with a table
+   in `Pricing.swift`.
 
 ### Threading — why it doesn't beachball
 
@@ -432,6 +435,7 @@ rates current or add models.
 | `SessionUsage.swift` | `UsageWindow` / `SessionUsageSnapshot` / `UsageSeverity` — the `/usage` model |
 | `SessionUsageReader.swift` | Decodes `cachedUsageUtilization` from `~/.claude.json` |
 | `UsageProbe.swift` | Active `claude -p "/usage"` fetch: session detection, parse, transcript purge |
+| `UsagePeriod.swift` | Reporting-period enum (session/day/week/month) + its `UserDefaults` settings |
 | `AccountInfo.swift` | Plan/auth model: `Auth` (subscription / API / signed-out) + plan-name mapping |
 | `AccountReader.swift` | Reads `oauthAccount` from `~/.claude.json` (plan, billing type, display name) |
 | `AppInfo.swift` | Bundle identifier (with a `swift run` fallback), used to namespace files under `~/Library` |

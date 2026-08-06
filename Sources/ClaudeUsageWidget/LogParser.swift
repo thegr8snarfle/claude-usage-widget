@@ -109,9 +109,19 @@ struct LogParser: Sendable {
     // MARK: Aggregation (pure functions — unit-test friendly)
 
     static func dailyUsage(from events: [UsageEvent], calendar: Calendar = .current) -> [DailyUsage] {
+        bucketed(events, by: .day, calendar: calendar)
+    }
+
+    /// Roll events up into buckets of an arbitrary calendar unit (`.day` for the
+    /// multi-day charts, `.hour` for the session/today views). `DailyUsage` is
+    /// reused as the bucket type — `date` is the start of the bucket, whatever
+    /// its size.
+    static func bucketed(_ events: [UsageEvent],
+                         by unit: Calendar.Component,
+                         calendar: Calendar = .current) -> [DailyUsage] {
         var buckets: [Date: DailyUsage] = [:]
         for e in events {
-            let day = calendar.startOfDay(for: e.timestamp)
+            let day = Self.floor(e.timestamp, to: unit, calendar: calendar)
             var bucket = buckets[day] ?? DailyUsage(date: day)
             bucket.inputTokens += e.inputTokens
             bucket.outputTokens += e.outputTokens
@@ -122,6 +132,14 @@ struct LogParser: Sendable {
             buckets[day] = bucket
         }
         return buckets.values.sorted { $0.date < $1.date }
+    }
+
+    /// Truncate a date to the start of its bucket.
+    static func floor(_ date: Date, to unit: Calendar.Component,
+                      calendar: Calendar = .current) -> Date {
+        if unit == .day { return calendar.startOfDay(for: date) }
+        return calendar.dateInterval(of: unit, for: date)?.start
+            ?? calendar.startOfDay(for: date)
     }
 
     static func totals(from events: [UsageEvent]) -> UsageTotals {

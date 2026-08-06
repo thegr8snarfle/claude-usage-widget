@@ -28,6 +28,11 @@ struct ClaudeUsageWidgetApp: App {
                     // and gated on an active session) so the hero is current on open.
                     Task { await session.runProbe() }
                 }
+                // Keep the "Session" reporting period aligned with the real window
+                // the gauge is showing, rather than a trailing five hours.
+                .onReceive(session.$snapshot) { snap in
+                    store.sessionResetsAt = snap.session?.resetsAt
+                }
         } label: {
             MenuBarLabel()
                 .environmentObject(session)
@@ -43,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         AlertSettings.registerDefaults()
+        UsageSettings.registerDefaults()
         UsageNotifier.shared.requestAuthorization()
     }
 }
