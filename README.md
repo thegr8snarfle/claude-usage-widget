@@ -175,8 +175,10 @@ the local `claude` binary.
   idle, nothing is spawned (idle time doesn't change usage anyway).
 - **No transcript clutter.** Each probe spawns a throwaway CLI session that would normally
   write a transcript. The probe runs from a fixed working directory
-  (`/tmp/claude-usage-probe`) so those land in **one** isolated project dir, and
-  `purgeProbeTranscripts()` deletes them after each run.
+  (`~/Library/Caches/dev.local.claude-usage-widget/claude-usage-probe` — the app's own
+  per-user cache container) so those land in **one** isolated project dir, and
+  `purgeProbeTranscripts()` deletes them after each run. The scratch dir holds no data;
+  it exists only to give `claude` a predictable, purgeable project dir.
 - **No direct API polling.** There is no code path that calls Anthropic on a clock.
 
 **Freshness signals in the UI.** While probing keeps the number current the popover shows a
@@ -311,7 +313,8 @@ ls ~/.claude/projects/ | grep -i probe
 Run the exact command the app runs, to see the raw output it parses:
 
 ```bash
-( cd /tmp/claude-usage-probe 2>/dev/null || cd /tmp; claude -p "/usage" )
+PROBE_DIR=~/Library/Caches/dev.local.claude-usage-widget/claude-usage-probe
+( mkdir -p "$PROBE_DIR" && cd "$PROBE_DIR" && claude -p "/usage" )
 # Expect a line like:  Current session: 24% used · resets Jul 28 at 10:29pm (America/Denver)
 ```
 
@@ -421,6 +424,7 @@ rates current or add models.
 | `SessionUsage.swift` | `UsageWindow` / `SessionUsageSnapshot` / `UsageSeverity` — the `/usage` model |
 | `SessionUsageReader.swift` | Decodes `cachedUsageUtilization` from `~/.claude.json` |
 | `UsageProbe.swift` | Active `claude -p "/usage"` fetch: session detection, parse, transcript purge |
+| `AppInfo.swift` | Bundle identifier (with a `swift run` fallback), used to namespace files under `~/Library` |
 | `SessionUsageService.swift` | `@MainActor ObservableObject`: probes (7 min, gated) + file-watches the cache, publishes the snapshot, fires alerts |
 | `AlertSettings.swift` | `UserDefaults` keys + defaults for the alerts feature |
 | `AlertEvaluator.swift` | Pure rising-edge tier logic (crossing, dedup, prune) — unit-testable |

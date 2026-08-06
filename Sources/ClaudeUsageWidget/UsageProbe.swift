@@ -22,10 +22,32 @@ struct ProbeResult: Sendable {
 /// dedicated project dir (via a fixed working directory) and purged, so real
 /// project dirs stay clean.
 enum UsageProbe {
+    /// Marker substring shared by the probe's working-dir name and the transcript
+    /// project dirs derived from it. **Load-bearing:** `claude` names each project
+    /// dir after its cwd path (non-alphanumerics → dashes), so keeping this as the
+    /// working dir's *leaf* name is what lets `purgeProbeTranscripts()` find them.
+    /// Rename one without the other and transcripts silently accumulate.
+    private static let probeDirName = "claude-usage-probe"
+
     /// Working dir for the probe. `claude` groups transcripts by cwd, so pointing
     /// every probe at this one path isolates their throwaway sessions in a single
     /// purgeable project dir instead of littering the dir you were working in.
-    private static let probeCWD = URL(fileURLWithPath: "/tmp/claude-usage-probe")
+    ///
+    /// Lives in this app's own per-user cache container (Caches, not Application
+    /// Support: it's disposable scratch, recreated on every `fetch()`, so an OS
+    /// cache purge costs nothing). Deliberately **not** `/tmp` — that's world-
+    /// writable and shared across accounts (`drwxrwxrwt`), so another local user
+    /// could pre-create the path and hand us a cwd we don't control.
+    private static let probeCWD: URL = {
+        let base = (try? FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                                 appropriateFor: nil, create: true))
+            ?? FileManager.default.temporaryDirectory  // per-user /var/folders/…/T — never /tmp
+        return base.appendingPathComponent(AppInfo.bundleID)
+                   .appendingPathComponent(probeDirName)
+    }()
+
+    /// The pre-Caches location, cleaned up on first probe. See `probeCWD`.
+    private static let legacyProbeCWD = URL(fileURLWithPath: "/tmp/claude-usage-probe")
 
     // MARK: - Active-session detection
 
@@ -56,6 +78,7 @@ enum UsageProbe {
         try? FileManager.default.createDirectory(at: probeCWD, withIntermediateDirectories: true)
         let out = runCommand(claude, ["-p", "/usage"], cwd: probeCWD, timeout: 25)
         purgeProbeTranscripts()
+        removeLegacyProbeDir()
         guard let out else { return nil }
         return parse(out, now: now)
     }
@@ -122,15 +145,24 @@ enum UsageProbe {
     }
 
     /// Remove the isolated probe transcripts so the free `/usage` fetches don't
-    /// accumulate throwaway session files.
+    /// accumulate throwaway session files. Matching on `probeDirName` catches both
+    /// the current cache-dir sessions and any left over from the old `/tmp` path,
+    /// since both derive their project-dir name from that same leaf component.
     static func purgeProbeTranscripts() {
         let projects = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".claude/projects")
         guard let dirs = try? FileManager.default.contentsOfDirectory(
             at: projects, includingPropertiesForKeys: nil) else { return }
-        for d in dirs where d.lastPathComponent.contains("claude-usage-probe") {
+        for d in dirs where d.lastPathComponent.contains(probeDirName) {
             try? FileManager.default.removeItem(at: d)
         }
+    }
+
+    /// Drop the pre-Caches `/tmp` working dir. Best-effort and never forced: on a
+    /// shared machine it may belong to another user, which is the very hazard the
+    /// move to a per-user cache dir fixes.
+    private static func removeLegacyProbeDir() {
+        try? FileManager.default.removeItem(at: legacyProbeCWD)
     }
 
     // MARK: - Process helper
