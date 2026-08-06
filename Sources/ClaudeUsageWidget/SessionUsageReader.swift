@@ -53,8 +53,19 @@ enum SessionUsageReader {
             return SessionUsageSnapshot(windows: [], fetchedAt: fetchedAt)
         }
 
+        /// The window fields use raw bucket names (`five_hour`) but `limits[]`
+        /// entries use normalized ones (`session`). Without this mapping the
+        /// lookup below never matches for the session window, so the server's own
+        /// severity was silently discarded in favor of the percent heuristic.
+        func limitsAlias(for kind: String) -> String {
+            kind == "five_hour" ? "session" : kind
+        }
+
         func severity(kind: String, percent: Double) -> UsageSeverity {
-            let raw = u.limits?.first { $0.kind == kind || $0.group == kind }?.severity
+            let alias = limitsAlias(for: kind)
+            let raw = u.limits?.first {
+                $0.kind == kind || $0.group == kind || $0.kind == alias || $0.group == alias
+            }?.severity
             return UsageSeverity.resolve(percent: percent, raw: raw)
         }
 
