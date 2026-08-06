@@ -58,7 +58,16 @@ struct SessionUsageSnapshot: Sendable {
     /// shown a session gauge.
     var supportsSessionWindow: Bool = true
 
+    /// Pay-as-you-go usage beyond the plan, when the account reports any.
+    var overage: OverageInfo?
+
     static let empty = SessionUsageSnapshot(windows: [], fetchedAt: nil)
+
+    /// Projected outcome of the current session window, when one can be made.
+    func forecast(now: Date = Date()) -> OverageForecast.Forecast? {
+        guard let s = session, let reset = s.resetsAt else { return nil }
+        return OverageForecast.project(percent: s.percent, resetsAt: reset, now: now)
+    }
 
     /// The 5-hour session window — what the user most wants to watch.
     var session: UsageWindow? {

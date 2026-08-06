@@ -22,6 +22,7 @@ struct ContentView: View {
             if showsPlanInstrumentation {
                 sessionHero
                 weeklySection
+                overageSection
             } else {
                 signedOutCard
             }
@@ -109,11 +110,69 @@ struct ContentView: View {
 
                 // Full-width bar echoes the ring for an at-a-glance read.
                 ProgressView(value: s.fraction).tint(s.severity.color)
+                forecastLine
             }
             .padding(12)
             .background(s.severity.color.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
         } else {
             notConnectedCard
+        }
+    }
+
+    // MARK: Burn-rate forecast
+
+    /// Where the current window is heading at the present rate. Suppressed early
+    /// in a window (see `OverageForecast.minimumElapsed`) — an unstable projection
+    /// is worse than none. Always labelled an estimate: it's derived from the
+    /// average rate so far, not from Anthropic.
+    @ViewBuilder
+    private var forecastLine: some View {
+        if let f = session.snapshot.forecast() {
+            HStack(spacing: 4) {
+                Image(systemName: f.willExhaust ? "exclamationmark.triangle" : "chart.line.uptrend.xyaxis")
+                    .font(.caption2)
+                if let out = f.exhaustedAt {
+                    Text("At this rate, 100% by \(Fmt.clockTime(out))")
+                } else {
+                    Text("At this rate, ~\(Int(f.projectedPercent.rounded()))% by reset")
+                }
+                Text("· estimate").foregroundStyle(.tertiary)
+            }
+            .font(.caption2)
+            .foregroundStyle(f.willExhaust ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+        }
+    }
+
+    // MARK: Overage (pay-as-you-go beyond the plan)
+
+    /// Silent for accounts that have never used extra usage — most of them. These
+    /// are authoritative dollars from Anthropic, never mixed with the local
+    /// log-derived estimates below.
+    @ViewBuilder
+    private var overageSection: some View {
+        if let o = session.snapshot.overage, o.isRelevant {
+            HStack(spacing: 6) {
+                Image(systemName: o.spendLimitReached ? "exclamationmark.octagon" : "creditcard")
+                    .foregroundStyle(o.spendLimitReached ? AnyShapeStyle(.red)
+                                                         : AnyShapeStyle(o.severity?.color ?? .secondary))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(o.spendLimitReached ? "Extra usage · limit reached" : "Extra usage")
+                        .font(.caption.weight(.medium))
+                    if let summary = o.summary {
+                        Text(summary).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+                    } else if !o.isEnabled {
+                        Text("Not enabled").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if let pct = o.percent {
+                    Text("\(Int(pct.rounded()))%")
+                        .font(.caption).monospacedDigit()
+                        .foregroundStyle(o.severity?.color ?? .secondary)
+                }
+            }
+            .padding(8)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
         }
     }
 

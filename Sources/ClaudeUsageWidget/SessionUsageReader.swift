@@ -23,6 +23,39 @@ enum SessionUsageReader {
         let seven_day_opus: Window?
         let seven_day_sonnet: Window?
         let limits: [LimitEntry]?
+        let extra_usage: ExtraUsage?
+        let spend: Spend?
+    }
+    /// Pay-as-you-go usage past the plan's limits.
+    private struct ExtraUsage: Decodable {
+        let is_enabled: Bool?
+        let monthly_limit: Double?
+        let used_credits: Double?
+        let utilization: Double?
+        let currency: String?
+        let disabled_reason: String?
+        let spend_limit_reached: Bool?
+        let credits_ever_enabled: Bool?
+    }
+    /// Authoritative spend, reported in *minor* units (cents) with an exponent.
+    private struct Spend: Decodable {
+        let used: Money?
+        let limit: Money?
+        let percent: Double?
+        let severity: String?
+        let enabled: Bool?
+        let disabled_reason: String?
+    }
+    private struct Money: Decodable {
+        let amount_minor: Double?
+        let currency: String?
+        let exponent: Int?
+
+        /// Convert to major units — never assume cents; honor the exponent.
+        var major: Double? {
+            guard let amount_minor else { return nil }
+            return amount_minor / pow(10, Double(exponent ?? 2))
+        }
     }
     private struct Window: Decodable {
         let utilization: Double?
@@ -117,6 +150,34 @@ enum SessionUsageReader {
         }
 
         return SessionUsageSnapshot(windows: windows, fetchedAt: fetchedAt,
-                                    supportsSessionWindow: supportsSession)
+                                    supportsSessionWindow: supportsSession,
+                                    overage: overage(u))
+    }
+
+    /// Merge the two overage-related blocks into one model. `extra_usage` carries
+    /// the on/off state and credit counts; `spend` carries the authoritative money.
+    private static func overage(_ u: Utilization) -> OverageInfo? {
+        // Neither block present ⇒ this account has no overage concept at all.
+        guard u.extra_usage != nil || u.spend != nil else { return nil }
+        let x = u.extra_usage
+        let s = u.spend
+
+        // Prefer `spend` for money (authoritative, minor units) and fall back to
+        // the credit counts in `extra_usage`.
+        let used = s?.used?.major ?? x?.used_credits
+        let limit = s?.limit?.major ?? x?.monthly_limit
+        let percent = s?.percent ?? x?.utilization
+
+        return OverageInfo(
+            isEnabled: x?.is_enabled ?? s?.enabled ?? false,
+            everEnabled: x?.credits_ever_enabled ?? false,
+            spendLimitReached: x?.spend_limit_reached ?? false,
+            disabledReason: x?.disabled_reason ?? s?.disabled_reason,
+            usedDollars: used,
+            limitDollars: limit,
+            percent: percent,
+            severity: percent.map { UsageSeverity.resolve(percent: $0, raw: s?.severity) },
+            currency: x?.currency ?? s?.used?.currency
+        )
     }
 }

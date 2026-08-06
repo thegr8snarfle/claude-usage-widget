@@ -37,6 +37,12 @@ required.
   only when present.
 - **Usage alerts** — optional macOS notifications when a window crosses a threshold you
   pick (e.g. 80%, 95%). See [Usage alerts](#usage-alerts-toasts).
+- **Burn-rate forecast** — under the gauge, where the current window is heading at the
+  present rate ("At this rate, 100% by 7:14pm"). Suppressed in the first 15 minutes of a
+  window, where extrapolation is meaningless. Always an **estimate**.
+- **Extra usage** — if your account has pay-as-you-go usage beyond the plan enabled, the
+  real spend against its limit (authoritative dollars from Anthropic, not local estimates).
+  Hidden entirely for accounts that have never used it.
 - **Local activity (secondary)** — stat tiles, a cost chart, and a per-model breakdown,
   all estimated from local logs, over a **reporting period you pick** (Session / Today /
   7 days / 30 days). "Session" aligns to the plan's real 5-hour window rather than a
@@ -435,6 +441,7 @@ rates current or add models.
 | `SessionUsage.swift` | `UsageWindow` / `SessionUsageSnapshot` / `UsageSeverity` — the `/usage` model |
 | `SessionUsageReader.swift` | Decodes `cachedUsageUtilization` from `~/.claude.json` |
 | `UsageProbe.swift` | Active `claude -p "/usage"` fetch: session detection, parse, transcript purge |
+| `Overage.swift` | Extra-usage/spend model + the pure burn-rate forecast (`OverageForecast`) |
 | `UsagePeriod.swift` | Reporting-period enum (session/day/week/month) + its `UserDefaults` settings |
 | `AccountInfo.swift` | Plan/auth model: `Auth` (subscription / API / signed-out) + plan-name mapping |
 | `AccountReader.swift` | Reads `oauthAccount` from `~/.claude.json` (plan, billing type, display name) |

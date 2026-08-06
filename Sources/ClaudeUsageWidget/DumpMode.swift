@@ -38,6 +38,20 @@ enum DumpMode {
             print("  \(w.label)")
             print("    \(Int(w.percent.rounded()))% · \(w.severity.rawValue) · \(w.capDescription) · \(reset)")
         }
+        if let f = snap.forecast() {
+            if let out = f.exhaustedAt {
+                print("  Forecast: 100% by \(Fmt.clockTime(out)) at the current rate (estimate)")
+            } else {
+                print("  Forecast: ~\(Int(f.projectedPercent.rounded()))% by reset at the current rate (estimate)")
+            }
+        }
+        if let o = snap.overage, o.isRelevant {
+            var line = "  Extra usage: \(o.isEnabled ? "enabled" : "disabled")"
+            if let s = o.summary { line += " · \(s)" }
+            if o.spendLimitReached { line += " · LIMIT REACHED" }
+            if let r = o.disabledReason { line += " · \(r)" }
+            print(line)
+        }
         if let fetched = snap.fetchedAt {
             print("  cache fetched \(Fmt.relative(fetched))\(snap.isStale() ? " (stale)" : "")")
         }

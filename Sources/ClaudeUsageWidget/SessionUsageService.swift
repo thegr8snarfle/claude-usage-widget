@@ -127,8 +127,10 @@ final class SessionUsageService: ObservableObject {
         guard base.supportsSessionWindow else { return base }
         var windows = base.windows.filter { $0.kind != "five_hour" && !$0.isPrimary }
         windows.insert(sessionWindow(from: live), at: 0)
+        // Overage comes only from the cache — the probe doesn't report it.
         return SessionUsageSnapshot(windows: windows, fetchedAt: live.fetchedAt,
-                                    supportsSessionWindow: true)
+                                    supportsSessionWindow: true,
+                                    overage: base.overage)
     }
 
     private func liveOnlySnapshot() -> SessionUsageSnapshot? {

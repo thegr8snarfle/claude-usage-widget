@@ -16,12 +16,22 @@ is a glanceable readout and whose popover holds the full detail view.
 
 - **Session gauge (the hero)** — a ring showing the current 5-hour session %, a live
   countdown to reset, the reset wall-clock time, and the cap. Colored by the plan's own
-  severity (normal / warning / critical).
+  severity (normal / warning / critical). Rendered **only when the account reports a
+  session window** (`SessionUsageSnapshot.supportsSessionWindow`, decided by the reader
+  from the source data) — never gate this on a hardcoded plan-name list.
+- **Plan chip** — the signed-in plan from `oauthAccount.organizationType`. With no
+  subscription behind the CLI (signed out, or API/console billing, which has no sliding
+  windows) the gauge, weekly rows, and alerts are hidden in favor of an explanatory card.
 - **Menu-bar readout** — session `%` + short time-to-reset (e.g. `89% · 2h`); falls back
   to today's estimated cost when no session is cached.
 - **Weekly windows** — any weekly limits the plan reports, shown only when present.
-- **Local activity (secondary)** — stat tiles, a daily-cost chart, and a per-model
-  breakdown, all estimated from local logs.
+- **Burn-rate forecast** — where the current window lands at the average rate so far
+  (`OverageForecast`, a pure function). Returns nil in the first 15 minutes of a window;
+  early extrapolation is unstable and a confidently wrong number is worse than none.
+- **Extra usage** — authoritative pay-as-you-go spend from `utilization.extra_usage` +
+  `utilization.spend`. Hidden unless the account has ever enabled it.
+- **Local activity (secondary)** — stat tiles, a cost chart, and a per-model breakdown,
+  all estimated from local logs, over a selectable `UsagePeriod` (session/day/week/month).
 
 ### Where the data comes from
 
@@ -144,6 +154,12 @@ Value/model types live in `Models.swift` and `SessionUsage.swift`. `DumpMode` po
   assume the cache is fresh.
 
 ## Cost / pricing
+
+**Two different kinds of dollars, never to be blended:** `utilization.spend` /
+`extra_usage` are **authoritative** figures from Anthropic (spend is in *minor* units with
+an `exponent` — divide, don't assume cents), while everything derived from local logs is an
+**estimate**. Keep them in separate UI elements and label the estimates as such. The same
+rule applies to the burn-rate forecast, which is an extrapolation, not a reported number.
 
 Prices live in `Pricing.swift` (USD per 1M tokens), matched by **substring of the model id**
 so version bumps keep working. Cache-creation tokens use a single "cache write" rate. Edit
