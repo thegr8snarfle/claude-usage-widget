@@ -44,6 +44,53 @@ struct UsageWindow: Identifiable, Sendable {
     }
 }
 
+/// One Anthropic product's part of the week's usage (Claude Code, Chats, …).
+struct ProductUsage: Identifiable, Sendable, Equatable {
+    let key: String                  // "claude_code", "chat", "cowork", "other", …
+    let name: String                 // Anthropic's own display name
+    let share: Double                // 0...100, percent of this week's usage
+    let shareOfLimit: Double?        // 0...100, percent of the weekly limit
+
+    var id: String { key }
+}
+
+/// Anthropic's split of the weekly (all models) window by product. It covers the
+/// whole plan, so it must never be combined with the estimates from local logs.
+struct WeeklyBreakdown: Sendable, Equatable {
+    let asOf: Date?
+    let windowStartedAt: Date?
+    let rows: [ProductUsage]         // in the order Anthropic sends them
+
+    /// Products that were actually used.
+    var visibleRows: [ProductUsage] { rows.filter { $0.share > 0 } }
+
+    /// False once the week it describes has ended, so an old split never sits under
+    /// a bar that has since reset. Without any date we can't vouch for it either.
+    func isCurrent(now: Date = Date()) -> Bool {
+        guard let start = windowStartedAt ?? asOf else { return false }
+        return now.timeIntervalSince(start) < 7 * 24 * 3600
+    }
+
+    /// When the split is noticeably older than the reading shown beside it, its time.
+    func lagTime(behind reading: Date?, threshold: TimeInterval = 10 * 60) -> Date? {
+        guard let asOf, let reading, reading.timeIntervalSince(asOf) > threshold else { return nil }
+        return asOf
+    }
+
+    /// Widths that fill `total` in proportion to `shares`, with `gap` between
+    /// neighbors. Slivers are raised to `minimum`; the others give up the space.
+    static func segmentWidths(shares: [Double], total: Double,
+                              gap: Double, minimum: Double) -> [Double] {
+        let sum = shares.reduce(0, +)
+        let available = total - gap * Double(max(0, shares.count - 1))
+        guard sum > 0, available > minimum * Double(shares.count) else { return shares.map { _ in 0 } }
+        let raw = shares.map { $0 / sum * available }
+        let spare = raw.reduce(0) { $0 + max(0, $1 - minimum) }
+        let needed = raw.reduce(0) { $0 + max(0, minimum - $1) }
+        return raw.map { $0 <= minimum ? minimum : $0 - needed * ($0 - minimum) / spare }
+    }
+}
+
 /// A parsed snapshot of Claude Code's cached `/usage` utilization.
 struct SessionUsageSnapshot: Sendable {
     let windows: [UsageWindow]
@@ -60,6 +107,9 @@ struct SessionUsageSnapshot: Sendable {
 
     /// Pay-as-you-go usage beyond the plan, when the account reports any.
     var overage: OverageInfo?
+
+    /// Which products the weekly window went to, when the account reports it.
+    var breakdown: WeeklyBreakdown?
 
     static let empty = SessionUsageSnapshot(windows: [], fetchedAt: nil)
 

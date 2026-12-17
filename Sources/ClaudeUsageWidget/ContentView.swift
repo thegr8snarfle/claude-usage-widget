@@ -281,7 +281,7 @@ struct ContentView: View {
             infoCard(
                 title: "API billing — no plan limits",
                 icon: "key",
-                body: "This machine bills Claude Code through the API/console, which is usage-based and has no 5-hour or weekly windows. Local activity below is still tracked."
+                body: "This machine bills Claude Code through the API/console, which is usage-based and has no 5-hour or weekly windows. Claude Code activity on this Mac is still tracked below."
             )
         } else {
             infoCard(
@@ -315,7 +315,12 @@ struct ContentView: View {
         let weekly = session.snapshot.weekly
         if !weekly.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(weekly) { WindowRow(window: $0) }
+                ForEach(weekly) { window in
+                    // The split describes the all-models window only.
+                    WindowRow(window: window,
+                              breakdown: window.kind == "seven_day" ? session.snapshot.breakdown : nil,
+                              readingAt: session.snapshot.fetchedAt)
+                }
             }
         }
     }
@@ -325,7 +330,7 @@ struct ContentView: View {
     private var localActivity: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("Local activity · estimated from logs")
+                Text("Claude Code on this Mac · estimated")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Picker("", selection: $store.period) {

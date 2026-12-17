@@ -37,6 +37,10 @@ enum DumpMode {
             let reset = w.resetsAt.map { "resets in \(Fmt.countdown(to: $0)) (\(Fmt.clockTime($0)))" } ?? "no reset"
             print("  \(w.label)")
             print("    \(Int(w.percent.rounded()))% · \(w.severity.rawValue) · \(w.capDescription) · \(reset)")
+            if w.kind == "seven_day", let b = snap.breakdown, b.isCurrent(), !b.visibleRows.isEmpty {
+                let split = b.visibleRows.map { "\($0.name) \(Int($0.share.rounded()))%" }
+                print("    by product: \(split.joined(separator: ", "))")
+            }
         }
         if let f = snap.forecast() {
             if let out = f.exhaustedAt {

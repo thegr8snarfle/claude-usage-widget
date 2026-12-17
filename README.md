@@ -35,6 +35,10 @@ required.
   no session is cached. The reset countdown lives in the popover.
 - **Weekly windows** — any weekly limits the plan reports (all-models / Opus / …), shown
   only when present.
+- **Usage by product** — under the weekly bar, which Anthropic products that usage came
+  from (Claude Code, Chats, Cowork, Other), as reported by Anthropic. Weekly only: there is
+  no such split for the 5-hour session. Claude Duet has no row of its own yet; if Anthropic
+  adds one, it shows up automatically.
 - **Usage alerts** — optional macOS notifications when a window crosses a threshold you
   pick (e.g. 80%, 95%). See [Usage alerts](#usage-alerts-toasts).
 - **Burn-rate forecast** — under the gauge, where the current window is heading at the
@@ -43,7 +47,7 @@ required.
 - **Extra usage** — if your account has pay-as-you-go usage beyond the plan enabled, the
   real spend against its limit (authoritative dollars from Anthropic, not local estimates).
   Hidden entirely for accounts that have never used it.
-- **Local activity (secondary)** — stat tiles, a cost chart, and a per-model breakdown,
+- **Claude Code on this Mac (secondary)** — stat tiles, a cost chart, and a per-model breakdown,
   all estimated from local logs, over a **reporting period you pick** (Session / Today /
   7 days / 30 days). "Session" aligns to the plan's real 5-hour window rather than a
   trailing five hours. The choice persists; the plan gauges above are unaffected.
@@ -155,6 +159,8 @@ Two independent local sources — **no network calls from the app, no API keys, 
    That cache only refreshes when something asks for usage, so the **live session number** is fetched directly by
    running `claude -p "/usage"` while a session is active. Because `resets_at` is an
    absolute timestamp, the reset countdown stays accurate regardless.
+   The **split by product** is the same cache's `seven_day_breakdown`. It's undocumented, so
+   if it's missing or changes shape the widget just leaves it out.
    The **plan** behind those limits is read from the same file's `oauthAccount`
    (`organizationType` → Pro / Max / Team / Enterprise, plus `billingType`). It's shown as a
    chip in the header, and when there's no subscription behind the CLI — signed out
@@ -447,7 +453,7 @@ rates current or add models.
 
 | File | Role |
 | --- | --- |
-| `SessionUsage.swift` | `UsageWindow` / `SessionUsageSnapshot` / `UsageSeverity` — the `/usage` model |
+| `SessionUsage.swift` | `UsageWindow` / `SessionUsageSnapshot` / `UsageSeverity` / `WeeklyBreakdown` — the `/usage` model |
 | `SessionUsageReader.swift` | Decodes `cachedUsageUtilization` from `~/.claude.json` |
 | `UsageProbe.swift` | Active `claude -p "/usage"` fetch: session detection, login check, parse, transcript purge |
 | `Overage.swift` | Extra-usage/spend model + the pure burn-rate forecast (`OverageForecast`) |
@@ -465,7 +471,7 @@ rates current or add models.
 | `UsageStore.swift` | `@MainActor ObservableObject` that re-parses the token logs on a 15s timer |
 | `ContentView.swift` | Popover UI: session hero, weekly rows, alerts settings, local-activity charts |
 | `MenuBarLabel.swift` | The compact menu-bar readout (severity-tinted icon + session %) |
-| `Theme.swift` | Severity colors, `RingGauge`, `WindowRow` |
+| `Theme.swift` | Severity and product colors, `RingGauge`, `WindowRow`, `ProductBreakdown` |
 | `Formatters.swift` | Token / USD / countdown / clock formatting |
 | `DateUtil.swift` | Tolerant ISO-8601 parsing (millis + microsecond offsets) |
 | `DumpMode.swift` | `--dump` headless summary |

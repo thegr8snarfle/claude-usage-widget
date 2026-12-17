@@ -172,10 +172,12 @@ final class SessionUsageService: ObservableObject {
         let cachedReset = base.session?.resetsAt
         var windows = base.windows.filter { $0.kind != "five_hour" && !$0.isPrimary }
         windows.insert(sessionWindow(from: live, fallbackResetsAt: cachedReset), at: 0)
-        // Overage comes only from the cache — the probe doesn't report it.
+        // Overage and the product split come only from the cache — the probe
+        // doesn't report them.
         return SessionUsageSnapshot(windows: windows, fetchedAt: live.fetchedAt,
                                     supportsSessionWindow: true,
-                                    overage: base.overage)
+                                    overage: base.overage,
+                                    breakdown: base.breakdown)
     }
 
     private nonisolated static func liveOnlySnapshot(_ live: ProbeResult) -> SessionUsageSnapshot {

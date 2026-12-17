@@ -2,7 +2,7 @@ import Foundation
 
 /// The window of local log activity the secondary stats/chart report over.
 ///
-/// This governs only the log-derived "Local activity" section — the plan's own
+/// This governs only the log-derived "Claude Code on this Mac" section — the plan's own
 /// session/weekly gauges always reflect Anthropic's windows, not this choice.
 enum UsagePeriod: String, CaseIterable, Sendable {
     case session

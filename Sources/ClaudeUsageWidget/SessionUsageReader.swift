@@ -25,6 +25,24 @@ enum SessionUsageReader {
         let limits: [LimitEntry]?
         let extra_usage: ExtraUsage?
         let spend: Spend?
+        let seven_day_breakdown: Lenient<Breakdown>?
+    }
+    /// Swallows a decoding failure. One mistyped field would otherwise fail the whole
+    /// file and blank the gauges; this one is undocumented and purely additive.
+    private struct Lenient<T: Decodable>: Decodable {
+        let value: T?
+        init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+    }
+    private struct Breakdown: Decodable {
+        let as_of: String?
+        let window_started_at: String?
+        let rows: [Lenient<BreakdownRow>]
+    }
+    private struct BreakdownRow: Decodable {
+        let key: String
+        let display_name: String?
+        let percent: Double
+        let percent_of_limit: Double?
     }
     /// Pay-as-you-go usage past the plan's limits.
     private struct ExtraUsage: Decodable {
@@ -155,7 +173,20 @@ enum SessionUsageReader {
 
         return SessionUsageSnapshot(windows: windows, fetchedAt: fetchedAt,
                                     supportsSessionWindow: supportsSession,
-                                    overage: overage(u))
+                                    overage: overage(u),
+                                    breakdown: breakdown(u))
+    }
+
+    private static func breakdown(_ u: Utilization) -> WeeklyBreakdown? {
+        guard let b = u.seven_day_breakdown?.value else { return nil }
+        let rows = b.rows.compactMap(\.value).map {
+            ProductUsage(key: $0.key, name: $0.display_name ?? $0.key,
+                         share: $0.percent, shareOfLimit: $0.percent_of_limit)
+        }
+        guard !rows.isEmpty else { return nil }
+        return WeeklyBreakdown(asOf: DateUtil.parseISO(b.as_of),
+                               windowStartedAt: DateUtil.parseISO(b.window_started_at),
+                               rows: rows)
     }
 
     /// Merge the two overage-related blocks into one model. `extra_usage` carries

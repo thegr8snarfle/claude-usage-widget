@@ -25,12 +25,18 @@ is a glanceable readout and whose popover holds the full detail view.
 - **Menu-bar readout** — session `%` + short time-to-reset (e.g. `89% · 2h`); falls back
   to today's estimated cost when no session is cached.
 - **Weekly windows** — any weekly limits the plan reports, shown only when present.
+- **Usage by product** — `WeeklyBreakdown`, from `utilization.seven_day_breakdown`: each
+  product's share of the week's usage, under the all-models bar. Anthropic's figures for the
+  whole plan, so **never combine them with the local log estimates**, which cover only
+  Claude Code on this Mac. The field is undocumented: it's decoded through `Lenient` so a
+  changed shape can't blank the gauges, and rows use the names Anthropic sends (there is no
+  Duet row as of Dec 2026; don't infer one). There is no split for the session window.
 - **Burn-rate forecast** — where the current window lands at the average rate so far
   (`OverageForecast`, a pure function). Returns nil in the first 15 minutes of a window;
   early extrapolation is unstable and a confidently wrong number is worse than none.
 - **Extra usage** — authoritative pay-as-you-go spend from `utilization.extra_usage` +
   `utilization.spend`. Hidden unless the account has ever enabled it.
-- **Local activity (secondary)** — stat tiles, a cost chart, and a per-model breakdown,
+- **Claude Code on this Mac (secondary)** — stat tiles, a cost chart, and a per-model breakdown,
   all estimated from local logs, over a selectable `UsagePeriod` (session/day/week/month).
 
 ### Where the data comes from
@@ -107,7 +113,7 @@ Keep the three concerns separate:
   (token logs, on a 15s timer), `SessionUsageService` (session cache, file-watched via
   `DispatchSource` + 60s safety timer).
 - **Views** (presentational SwiftUI): `ContentView`, `MenuBarLabel`, `Theme` (`RingGauge`,
-  `WindowRow`), plus formatting in `Formatters`.
+  `WindowRow`, `ProductBreakdown`), plus formatting in `Formatters`.
 
 Value/model types live in `Models.swift` and `SessionUsage.swift`. `DumpMode` powers
 `--dump`. See the README's layout table for the full file list.
