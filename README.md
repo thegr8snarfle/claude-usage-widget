@@ -121,9 +121,9 @@ Everything the UI shows comes from two `@MainActor ObservableObject`s:
 1. **`SessionUsageService`** — owns the `/usage` picture (the hero gauge + weekly windows).
    It combines two inputs into one `@Published snapshot`:
    - the **live session number**, actively fetched by running `claude -p "/usage"` while a
-     session is active (the accurate, current value — see [the probe](#how-the-session-number-stays-live-the-usage-probe));
+     session is active (see [the probe](#how-the-session-number-stays-live-the-usage-probe));
    - the **cache** (`~/.claude.json`), watched for changes, which supplies weekly/dollar
-     windows and acts as a fallback.
+     windows, and the session number too whenever it is newer than the last probe.
 
    It also fires [usage alerts](#usage-alerts-toasts) after each snapshot.
 
@@ -152,12 +152,13 @@ Two independent local sources — **no network calls from the app, no API keys, 
 
 1. **Session & weekly limits.** Weekly/dollar windows come from `~/.claude.json` →
    `cachedUsageUtilization.utilization` (Claude Code's own cache of the `/usage` response).
-   That cache only refreshes ~hourly, so the **live session number** is fetched directly by
+   That cache only refreshes when something asks for usage, so the **live session number** is fetched directly by
    running `claude -p "/usage"` while a session is active. Because `resets_at` is an
    absolute timestamp, the reset countdown stays accurate regardless.
    The **plan** behind those limits is read from the same file's `oauthAccount`
    (`organizationType` → Pro / Max / Team / Enterprise, plus `billingType`). It's shown as a
-   chip in the header, and when there's no subscription behind the CLI — signed out, or
+   chip in the header, and when there's no subscription behind the CLI — signed out
+   (including an expired login, which the probe detects with `claude auth status`), or
    API/console billing, which has no sliding windows — the gauges, weekly rows, and alerts
    are hidden in favor of a card explaining which case you're in. Nothing reads the Keychain
    (that would raise a system prompt).
@@ -170,15 +171,20 @@ Two independent local sources — **no network calls from the app, no API keys, 
 
 ## How the session number stays live (the `/usage` probe)
 
-The cache in `~/.claude.json` only refreshes roughly **hourly** (or when you run `/usage`),
-so a widget that merely mirrored it would look frozen mid-session. To stay live, the widget
+The cache in `~/.claude.json` only refreshes when something asks the CLI for usage, so a
+widget that merely mirrored it would look frozen mid-session. To stay live, the widget
 **actively asks the CLI** for the current number.
 
-**What runs, and when.** While an interactive Claude Code session is active,
-`SessionUsageService` runs `claude -p "/usage"` — every **~7 minutes**, plus on launch, on
-popover open, and on the **Refresh** button. `UsageProbe.parse` pulls
-`Current session: NN% used · resets …` out of the output; that value overrides the stale
-cache's session window and drives the gauge.
+**What runs, and when.** `SessionUsageService` runs `claude -p "/usage"` on launch and every
+**~7 minutes** while a Claude Code session is active, and always on popover open and on the
+**Refresh** button. `UsageProbe.parse` pulls `Current session: NN% used · … · resets …` out
+of the output. Whichever is newer, that value or the cache, drives the gauge.
+
+**It notices when your login ends.** Signed out, `claude -p "/usage"` still exits 0 but
+prints no session line. The probe then runs `claude auth status`; if nobody is logged in, the
+menu bar shows a warning icon and the popover says "Not signed in to Claude Code". After you
+run `/login`, the change to `~/.claude.json` triggers a new probe, usually within a minute or
+so. Any other failure keeps the last values and says they couldn't be refreshed.
 
 **It's free.** `claude -p "/usage"` prints current usage **without adding a billable model
 turn** (verified: zero billable events added). The only outbound call the app makes is to
@@ -186,16 +192,16 @@ the local `claude` binary.
 
 **It stays clean and idle-safe.** Three constraints are built in (all in `UsageProbe.swift`):
 
-- **Gated on an active session.** `sessionActive()` returns true only when a `claude`
-  process holds a controlling **TTY** — that's the interactive REPL. Daemons, `bg-*`
-  helpers, and the app's own `-p` probe have no TTY, so they don't count. When the CLI is
-  idle, nothing is spawned (idle time doesn't change usage anyway).
-- **No transcript clutter.** Each probe spawns a throwaway CLI session that would normally
-  write a transcript. The probe runs from a fixed working directory
-  (`~/Library/Caches/dev.local.claude-usage-widget/claude-usage-probe` — the app's own
-  per-user cache container) so those land in **one** isolated project dir, and
-  `purgeProbeTranscripts()` deletes them after each run. The scratch dir holds no data;
-  it exists only to give `claude` a predictable, purgeable project dir.
+- **The timer is gated on an active session.** `sessionActive()` reads the CLI's session
+  registry, `~/.claude/sessions/*.json`: a session counts if its process is alive and it is
+  working, or went idle less than 10 minutes ago. This includes sessions in an IDE and in the
+  background. If the registry is missing or unreadable, it falls back to looking for a
+  `claude` process with a TTY. Popover open and **Refresh** skip this check, because claude.ai
+  and the desktop app use the same plan while the CLI is idle.
+- **No transcript clutter.** Probes run with `--no-session-persistence`. As a backstop they
+  also use a fixed working directory
+  (`~/Library/Caches/dev.local.claude-usage-widget/claude-usage-probe`), and
+  `purgeProbeTranscripts()` deletes any project dir derived from it.
 - **No direct API polling.** There is no code path that calls Anthropic on a clock.
 
 **Freshness signals in the UI.** While probing keeps the number current the popover shows a
@@ -308,8 +314,8 @@ pkill -f 'ClaudeUsageWidget.app'
 
 ### Watching the `/usage` probe
 
-The probe runs on launch, on popover open, on **Refresh**, and every ~7 min while a session
-is active. It's fast (~2–4s), so catch it with a tight poll right after (re)launching:
+The probe runs on popover open, on **Refresh**, and, while a session is active, on launch and
+every ~7 min. It's fast (~1–4s), so catch it with a tight poll right after (re)launching:
 
 ```bash
 open /Applications/ClaudeUsageWidget.app     # or dist/... during dev
@@ -331,16 +337,18 @@ Run the exact command the app runs, to see the raw output it parses:
 
 ```bash
 PROBE_DIR=~/Library/Caches/dev.local.claude-usage-widget/claude-usage-probe
-( mkdir -p "$PROBE_DIR" && cd "$PROBE_DIR" && claude -p "/usage" )
-# Expect a line like:  Current session: 24% used · resets Jul 28 at 10:29pm (America/Denver)
+( mkdir -p "$PROBE_DIR" && cd "$PROBE_DIR" && claude -p "/usage" --no-session-persistence )
+# Expect a line like:  Current session: 3% used · 7m of 5h · resets Dec 17 at 2:50pm (America/Denver)
+# No such line? Check the login:
+claude auth status
 ```
 
 **Probe never fires?** Check the two gates:
 
 ```bash
 which claude      # the app resolves this via a login shell; empty PATH ⇒ no probe
-# Is an interactive session detected? (needs a `claude` REPL with a real TTY)
-ps -Ao tty,ucomm | awk '$2=="claude" && $1!="??"'   # a matching line ⇒ sessionActive() is true
+# Is a session active? (a live pid that is not idle, or went idle < 10 min ago)
+jq -c '{pid, kind, status, statusUpdatedAt}' ~/.claude/sessions/*.json
 ```
 
 If `which claude` works in your shell but the *bundled app* can't find it, the app falls
@@ -356,8 +364,8 @@ cache. Read it directly:
 python3 -c "import json;print(json.dumps(json.load(open('$HOME/.claude.json'))['cachedUsageUtilization'],indent=2))" | head -40
 ```
 
-`fetchedAtMs` is the cache age. A stale/`0%` `five_hour` here is expected — that's the whole
-reason the probe exists. The fastest end-to-end check of the reader is the headless dump:
+`fetchedAtMs` is the cache age. It can be old, or missing right after `/login`, until something
+asks for usage again; the probe does that. The fastest end-to-end check of the reader is the headless dump:
 
 ```bash
 swift run ClaudeUsageWidget --dump      # prints the parsed session/weekly windows + token totals
@@ -419,7 +427,8 @@ log show --last 5m --predicate 'process == "usernotificationsd"' | grep -i claud
 | Symptom | Likely cause / fix |
 | --- | --- |
 | Menu is a beachball, ~100% CPU, can't quit | `TimelineView` in the menu-bar label — keep ticking content in the popover only |
-| Gauge shows an old % and won't update | No active session detected, or `claude` not found → probe isn't running. Check `which claude` and the `ps … ucomm` gate above |
+| Gauge shows an old % and won't update | No active session detected, or `claude` not found → probe isn't running. Click **Refresh**, then check `which claude` and the session check above |
+| Warning icon / "Not signed in to Claude Code" | Your login expired or you logged out. Run `claude`, then `/login` |
 | Popover says "run `/usage` once" | Cache empty *and* no probe result yet — open a Claude Code session, then Refresh |
 | No notifications appear | Running a bare `swift run` (unsigned) instead of the bundled app, or permission is `notDetermined`/denied — see [Notifications](#notifications) |
 | Probe transcripts piling up | `purgeProbeTranscripts()` not running — check `ls ~/.claude/projects | grep probe`; safe to delete those dirs manually |
@@ -430,8 +439,8 @@ log show --last 5m --predicate 'process == "usernotificationsd"' | grep -i claud
 ## Cost estimates
 
 Costs are **estimates**. Prices live in `Sources/ClaudeUsageWidget/Pricing.swift` (USD per
-1M tokens) and are matched by substring of the model id so version bumps keep working.
-Cache-creation tokens are priced at a single "cache write" rate. Edit that file to keep
+1M tokens) and are matched by model family and version. An unlisted version uses the newest
+listed rate in its family. Cache-creation tokens are priced at a single "cache write" rate. Edit that file to keep
 rates current or add models.
 
 ## File layout
@@ -440,7 +449,7 @@ rates current or add models.
 | --- | --- |
 | `SessionUsage.swift` | `UsageWindow` / `SessionUsageSnapshot` / `UsageSeverity` — the `/usage` model |
 | `SessionUsageReader.swift` | Decodes `cachedUsageUtilization` from `~/.claude.json` |
-| `UsageProbe.swift` | Active `claude -p "/usage"` fetch: session detection, parse, transcript purge |
+| `UsageProbe.swift` | Active `claude -p "/usage"` fetch: session detection, login check, parse, transcript purge |
 | `Overage.swift` | Extra-usage/spend model + the pure burn-rate forecast (`OverageForecast`) |
 | `UsagePeriod.swift` | Reporting-period enum (session/day/week/month) + its `UserDefaults` settings |
 | `AccountInfo.swift` | Plan/auth model: `Auth` (subscription / API / signed-out) + plan-name mapping |

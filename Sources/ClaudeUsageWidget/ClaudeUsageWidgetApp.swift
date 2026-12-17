@@ -24,9 +24,9 @@ struct ClaudeUsageWidgetApp: App {
                 .onAppear {
                     store.start()
                     session.start()
-                    // Opening the popover triggers an immediate fresh probe (free,
-                    // and gated on an active session) so the hero is current on open.
-                    Task { await session.runProbe() }
+                    // Opening the popover triggers an immediate fresh probe (free), even
+                    // with the CLI idle: usage elsewhere on the plan counts too.
+                    Task { await session.runProbe(force: true) }
                 }
                 // Keep the "Session" reporting period aligned with the real window
                 // the gauge is showing, rather than a trailing five hours.

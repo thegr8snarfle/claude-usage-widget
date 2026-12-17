@@ -21,6 +21,7 @@ struct ContentView: View {
             // is log-derived and stays — still true regardless of auth.
             if showsPlanInstrumentation {
                 sessionHero
+                if session.probeFailed && session.snapshot.supportsSessionWindow { probeFailedLine }
                 weeklySection
                 overageSection
             } else {
@@ -66,8 +67,8 @@ struct ContentView: View {
                 ProgressView().controlSize(.small)
             }
             // Freshness lives here rather than inside the hero, so it stays visible
-            // for accounts whose hero is hidden.
-            statusPill
+            // for accounts whose hero is hidden. Meaningless once signed out.
+            if !session.signedOut { statusPill }
         }
     }
 
@@ -117,6 +118,13 @@ struct ContentView: View {
         } else {
             notConnectedCard
         }
+    }
+
+    /// The numbers above are the last good ones; say that a newer read didn't work.
+    private var probeFailedLine: some View {
+        Label("Couldn't refresh usage — showing the last known values",
+              systemImage: "exclamationmark.triangle")
+            .font(.caption2).foregroundStyle(.secondary)
     }
 
     // MARK: Burn-rate forecast
@@ -279,7 +287,7 @@ struct ContentView: View {
             infoCard(
                 title: "Not signed in to Claude Code",
                 icon: "person.crop.circle.badge.questionmark",
-                body: "Run `claude` in a terminal and log in. Once you're signed in, your plan's session and weekly limits show up here."
+                body: "Your login may have expired. Run `claude` in a terminal, then `/login`. Once you're signed in, your plan's session and weekly limits show up here."
             )
         }
     }
@@ -391,7 +399,7 @@ struct ContentView: View {
                 .font(.caption2).foregroundStyle(.secondary)
             Spacer()
             Button("Refresh") {
-                Task { await session.runProbe(); await session.refresh(); await store.refresh() }
+                Task { await session.runProbe(force: true); await session.refresh(); await store.refresh() }
             }
             .controlSize(.small)
             Button("Quit") { NSApplication.shared.terminate(nil) }

@@ -6,30 +6,41 @@ import Combine
 /// gauge updates the instant Claude Code rewrites the cache — which happens on
 /// its own while a session is active — instead of polling on a fixed tick.
 ///
-/// The widget never fetches usage itself: it only mirrors this cache. So when the
-/// CLI is idle the numbers hold at their last value (correct — idle usage doesn't
-/// change) and the UI marks them "as of <time>" via `SessionUsageSnapshot.isStale`.
+/// Freshness comes from asking the CLI (`runProbe`); whichever of the probe and the
+/// cache is newer wins. Between probes the numbers hold at their last value and the
+/// UI marks them "as of <time>" via `SessionUsageSnapshot.isStale`.
 @MainActor
 final class SessionUsageService: ObservableObject {
     @Published private(set) var snapshot = SessionUsageSnapshot.empty
     @Published private(set) var lastReadFailed = false
 
     /// Latest true session reading from `claude -p "/usage"`, when we have one. It
-    /// overrides the (stale) cache's session window in every snapshot we publish.
+    /// overrides the cache's session window for as long as it's the newer of the two.
     @Published private(set) var live: ProbeResult?
 
     /// Who's signed in and on what plan. Nil until the first read completes;
     /// `.unauthenticated` once we know there's no cached login.
     @Published private(set) var account: AccountInfo?
 
+    /// The CLI told us nobody is logged in. Kept apart from `account` because the
+    /// profile cached in `~/.claude.json` outlives the login it came from: after a
+    /// login expires, that file still describes a signed-in subscriber.
+    @Published private(set) var signedOut = false
+
+    /// The last probe got no reading for a reason other than being signed out.
+    @Published private(set) var probeFailed = false
+
     /// Safety-net re-read cadence. The file-watch is the primary trigger; this
     /// just covers missed vnode events (rare) and keeps "as of" text honest.
     let refreshInterval: TimeInterval = 60
 
     /// How often to actively re-fetch true `/usage` while a CLI session is live.
-    /// Free (no billable turn), but we still gate on an active session so nothing
-    /// runs while the CLI is idle.
+    /// Free (no billable turn), but the timer still gates on an active session so
+    /// nothing is spawned around the clock.
     let probeInterval: TimeInterval = 7 * 60
+
+    /// Minimum spacing between the extra probes that look for a new login.
+    private let signInRecheckInterval: TimeInterval = 30
 
     private let configURL: URL
     private var timer: Timer?
@@ -37,6 +48,7 @@ final class SessionUsageService: ObservableObject {
     private var watch: DispatchSourceFileSystemObject?
     private var started = false
     private var probing = false
+    private var lastProbeFinished: Date?
 
     init(configURL: URL? = nil) {
         self.configURL = configURL
@@ -71,22 +83,47 @@ final class SessionUsageService: ObservableObject {
         started = false
     }
 
-    /// Ask the CLI for true `/usage` — but only while an interactive session is
-    /// live (idle CLI ⇒ usage isn't changing, so we don't spawn anything). On a
-    /// good read we re-merge and re-evaluate alerts on the fresh number. Reentrancy
-    /// is guarded so an open popover + timer tick can't overlap two probes.
-    func runProbe() async {
+    /// Ask the CLI for true `/usage`. The timer only does so while a session is
+    /// active; `force` skips that gate for moments someone is actually looking (popover
+    /// open, Refresh), because claude.ai and the desktop app spend the same plan while
+    /// the CLI sits idle. Reentrancy is guarded so an open popover + timer tick can't
+    /// overlap two probes.
+    func runProbe(force: Bool = false) async {
         guard !probing else { return }
         probing = true
         defer { probing = false }
 
-        let active = await Task.detached(priority: .utility) { UsageProbe.sessionActive() }.value
-        guard active else { return }
-        let result = await Task.detached(priority: .utility) { UsageProbe.fetch() }.value
-        if let result {
-            live = result
-            await refresh()
+        if !force {
+            let active = await Task.detached(priority: .utility) { UsageProbe.sessionActive() }.value
+            guard active else { return }
         }
+        let outcome = await Task.detached(priority: .utility) { UsageProbe.fetch() }.value
+        lastProbeFinished = Date()
+
+        switch outcome {
+        case .usage(let result):
+            live = result
+            signedOut = false
+            probeFailed = false
+        case .signedOut:
+            live = nil
+            signedOut = true
+            probeFailed = false
+        case .failed:
+            probeFailed = true
+        }
+        await refresh()
+    }
+
+    /// While signed out, a config write we didn't cause is the hint that someone ran
+    /// `/login`. Comparing against the end of our own last probe keeps the probe's
+    /// writes from re-triggering it; the 60s refresh catches a write the spacing skipped.
+    private func recheckSignInIfNeeded() {
+        guard signedOut, !probing, let last = lastProbeFinished,
+              Date().timeIntervalSince(last) > signInRecheckInterval,
+              let modified = (try? FileManager.default.attributesOfItem(atPath: configURL.path))?[.modificationDate] as? Date,
+              modified > last else { return }
+        Task { await runProbe(force: true) }
     }
 
     func refresh() async {
@@ -99,42 +136,49 @@ final class SessionUsageService: ObservableObject {
         if let acct = await Task.detached(priority: .utility, operation: {
             AccountReader.read(url)
         }).value {
-            account = acct
+            account = signedOut ? .unauthenticated : acct
+        } else if signedOut {
+            account = .unauthenticated
         }
+        recheckSignInIfNeeded()
 
         if let result {
-            let snap = merged(result)
+            let snap = Self.merge(result, live: live)
             snapshot = snap
             lastReadFailed = false
             evaluateAlerts(for: snap.windows)
         } else {
             lastReadFailed = true
             // Cache unreadable, but a live probe can still drive the session hero.
-            if let snap = liveOnlySnapshot() {
+            if let snap = live.map(Self.liveOnlySnapshot) {
                 snapshot = snap
                 evaluateAlerts(for: snap.windows)
             }
         }
     }
 
-    /// Overlay the fresh probe reading on the cache snapshot: the true session
-    /// window replaces the cache's (stale) one, weekly/dollar windows are kept from
-    /// the cache, and `fetchedAt` becomes the probe time so the "Live" pill is honest.
-    private func merged(_ base: SessionUsageSnapshot) -> SessionUsageSnapshot {
+    /// Overlay the probe reading on the cache snapshot: the true session window
+    /// replaces the cache's older one, weekly/dollar windows are kept from the cache,
+    /// and `fetchedAt` becomes the probe time so the "Live" pill is honest. A cache
+    /// fetched since the probe wins outright — otherwise one old probe would mask
+    /// every later reading until the next probe succeeds.
+    nonisolated static func merge(_ base: SessionUsageSnapshot,
+                                  live: ProbeResult?) -> SessionUsageSnapshot {
         guard let live else { return base }
+        if base.session != nil, let cached = base.fetchedAt, cached >= live.fetchedAt { return base }
         // Don't synthesize a session window for an account that doesn't have one —
         // that would resurrect the very gauge the reader just decided to hide.
         guard base.supportsSessionWindow else { return base }
+        let cachedReset = base.session?.resetsAt
         var windows = base.windows.filter { $0.kind != "five_hour" && !$0.isPrimary }
-        windows.insert(sessionWindow(from: live), at: 0)
+        windows.insert(sessionWindow(from: live, fallbackResetsAt: cachedReset), at: 0)
         // Overage comes only from the cache — the probe doesn't report it.
         return SessionUsageSnapshot(windows: windows, fetchedAt: live.fetchedAt,
                                     supportsSessionWindow: true,
                                     overage: base.overage)
     }
 
-    private func liveOnlySnapshot() -> SessionUsageSnapshot? {
-        guard let live else { return nil }
+    private nonisolated static func liveOnlySnapshot(_ live: ProbeResult) -> SessionUsageSnapshot {
         // A probe that returned a "Current session: N%" line is itself proof the
         // account has a session window, even though the cache was unreadable.
         return SessionUsageSnapshot(windows: [sessionWindow(from: live)],
@@ -142,13 +186,17 @@ final class SessionUsageService: ObservableObject {
                                     supportsSessionWindow: true)
     }
 
-    private func sessionWindow(from live: ProbeResult) -> UsageWindow {
+    /// The probe is authoritative for *percent* only. If it couldn't parse a reset
+    /// time (the CLI's wording drifts), keep the cache's — downgrading a known reset
+    /// to unknown blanks the countdown, which is worse than a slightly stale time.
+    private nonisolated static func sessionWindow(from live: ProbeResult,
+                                                  fallbackResetsAt: Date? = nil) -> UsageWindow {
         UsageWindow(
             kind: "five_hour",
             label: "Session · 5-hour window",
             percent: live.percent,
             severity: UsageSeverity.resolve(percent: live.percent, raw: nil),
-            resetsAt: live.resetsAt,
+            resetsAt: live.resetsAt ?? fallbackResetsAt,
             limitDollars: nil, usedDollars: nil, remainingDollars: nil,
             isPrimary: true
         )
@@ -160,6 +208,8 @@ final class SessionUsageService: ObservableObject {
     /// lives in `AlertEvaluator`; here we just read settings, persist fired keys,
     /// and post. Runs on every refresh — cheap, and the fired-key set dedupes.
     private func evaluateAlerts(for windows: [UsageWindow]) {
+        // Leftover numbers from an ended login aren't worth a notification.
+        guard !signedOut else { return }
         let d = UserDefaults.standard
         guard AlertSettings.enabled(d) else { return }
         let config = AlertConfig(

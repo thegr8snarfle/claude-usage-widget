@@ -32,7 +32,11 @@ struct MenuBarLabel: View {
 
     @ViewBuilder
     private var content: some View {
-        if let s = session.snapshot.session {
+        if session.signedOut {
+            // The last percentage belongs to a login that has ended — don't show it.
+            Image(systemName: "exclamationmark.triangle")
+                .accessibilityLabel("Not signed in to Claude Code")
+        } else if let s = session.snapshot.session {
             // When the cache is older than the CLI's own refresh cadence, the % may
             // no longer be current (the CLI isn't running) — dim it and drop the
             // severity color so a frozen value never reads as live.

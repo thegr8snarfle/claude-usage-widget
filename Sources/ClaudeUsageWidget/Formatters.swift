@@ -49,12 +49,15 @@ enum Fmt {
         return "<1m"
     }
 
-    /// Wall-clock time of a reset, adding the weekday when it isn't today.
+    /// Wall-clock time, adding the weekday when it isn't today, or the date once a
+    /// weekday alone would be ambiguous (a week or so away in either direction).
     static func clockTime(_ date: Date?, now: Date = Date()) -> String {
         guard let date else { return "—" }
         let f = DateFormatter()
         if Calendar.current.isDate(date, inSameDayAs: now) {
             f.dateFormat = "h:mm a"
+        } else if abs(date.timeIntervalSince(now)) > 6 * 24 * 3600 {
+            f.dateFormat = "MMM d, h:mm a"
         } else {
             f.dateFormat = "EEE h:mm a"
         }

@@ -8,19 +8,28 @@ struct ProbeResult: Sendable {
     let fetchedAt: Date
 }
 
+/// What one probe attempt established. `signedOut` is its own case because the CLI
+/// reports it as a *success*: `claude -p "/usage"` exits 0 with no session line, so
+/// treating "couldn't parse" as one failure leaves a frozen gauge with no explanation.
+enum ProbeOutcome: Sendable {
+    case usage(ProbeResult)
+    /// The CLI itself says nobody is logged in (never, logged out, or login expired).
+    case signedOut
+    /// Anything else: `claude` missing, timed out, or output we don't recognize.
+    case failed
+}
+
 /// Actively fetches true `/usage` data by shelling out to `claude -p "/usage"`.
 ///
 /// Why this exists: `~/.claude.json`'s `cachedUsageUtilization` only refreshes
-/// roughly hourly (or when you run `/usage`), so a passive cache mirror looks
-/// frozen mid-session. `claude -p "/usage"` prints the *current* session number
-/// at **zero token cost** (it adds no billable model turn) — it just doesn't
-/// persist that number back to the cache. So we run it ourselves and parse it.
+/// when something asks for usage, so a passive cache mirror looks frozen
+/// mid-session. `claude -p "/usage"` prints the *current* session number at
+/// **zero token cost** (it adds no billable model turn). Recent CLIs also write
+/// what they fetched back to the cache; older ones don't, so we parse stdout too.
 ///
-/// To stay honest to "no work while the CLI is idle" (and avoid needless process
-/// spawns), the caller only probes while an interactive session is active — see
-/// `sessionActive()`. Each probe's throwaway transcript is corralled into one
-/// dedicated project dir (via a fixed working directory) and purged, so real
-/// project dirs stay clean.
+/// To avoid needless process spawns, the timer only probes while a session is
+/// active — see `sessionActive()`. Probes ask for no transcript at all; a fixed
+/// working directory plus a purge backs that up, so real project dirs stay clean.
 enum UsageProbe {
     /// Marker substring shared by the probe's working-dir name and the transcript
     /// project dirs derived from it. **Load-bearing:** `claude` names each project
@@ -51,39 +60,93 @@ enum UsageProbe {
 
     // MARK: - Active-session detection
 
-    /// True when an interactive Claude Code REPL is running. The discriminator is
-    /// a controlling TTY: the REPL owns one (e.g. `ttys000`); the `daemon`,
-    /// `bg-pty-host`, `bg-spare` helpers — and our own `claude -p` probe launched
-    /// from this GUI app — have none (`??`). Version-agnostic and cheap.
-    static func sessionActive() -> Bool {
-        guard let out = runCommand("/bin/ps", ["-Ao", "tty=,ucomm="], timeout: 5) else { return false }
-        for line in out.split(separator: "\n") {
-            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
-            guard let tty = parts.first.map(String.init),
-                  let comm = parts.last.map(String.init) else { continue }
-            if comm == "claude", tty != "??", tty != "-", !tty.isEmpty {
-                return true
-            }
+    /// How long after a session's last status change it still counts as active. Longer
+    /// than the probe interval, so a finished turn always gets one closing probe.
+    static let recentActivity: TimeInterval = 10 * 60
+
+    /// True when a Claude Code session is working, or was within `recentActivity`.
+    /// Prefers the CLI's own session registry, which also sees sessions without a TTY
+    /// (IDE-hosted, background) and can tell a busy one from one left open for days.
+    /// That registry is undocumented, so a process check stands in when it's unusable.
+    static func sessionActive(now: Date = Date()) -> Bool {
+        if let active = registryActive(in: sessionsDir, now: now) { return active }
+        guard let out = runCommand("/bin/ps", ["-Awwo", "tty=,ucomm=,args="], timeout: 5) else { return false }
+        return processListShowsSession(out)
+    }
+
+    private static var sessionsDir: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/sessions")
+    }
+
+    private struct SessionEntry: Decodable {
+        let pid: Int32
+        let status: String
+        let statusUpdatedAt: Double?   // epoch milliseconds
+    }
+
+    /// Activity according to `~/.claude/sessions/<pid>.json`. Nil means "can't tell":
+    /// the directory is missing, or it has entries and none has the shape we expect.
+    static func registryActive(in dir: URL, now: Date = Date(),
+                               isAlive: (Int32) -> Bool = processIsAlive) -> Bool? {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: dir, includingPropertiesForKeys: nil) else { return nil }
+        let candidates = files.filter { $0.pathExtension == "json" }
+        let entries = candidates.compactMap { url in
+            (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(SessionEntry.self, from: $0) }
         }
-        return false
+        if entries.isEmpty && !candidates.isEmpty { return nil }
+
+        return entries.contains { entry in
+            guard isAlive(entry.pid) else { return false }
+            if entry.status != "idle" { return true }
+            guard let ms = entry.statusUpdatedAt else { return false }
+            return now.timeIntervalSince(Date(timeIntervalSince1970: ms / 1000)) < recentActivity
+        }
+    }
+
+    private static func processIsAlive(_ pid: Int32) -> Bool {
+        kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    /// Fallback: a `claude` process holding a TTY. Helper processes are excluded by
+    /// name because the CLI's pre-warmed `bg-spare` workers hold a TTY as well.
+    static func processListShowsSession(_ output: String) -> Bool {
+        let helpers: Set<Substring> = ["bg-spare", "bg-pty-host", "daemon"]
+        return output.split(separator: "\n").contains { line in
+            let parts = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard parts.count >= 2, parts[1] == "claude", !parts[0].hasPrefix("?"), parts[0] != "-"
+            else { return false }
+            return helpers.isDisjoint(with: parts.dropFirst(2).prefix(2))
+        }
     }
 
     // MARK: - Fetch
 
-    /// Run `claude -p "/usage"` and parse the fresh session reading. Returns nil if
-    /// `claude` can't be found/run or the output can't be parsed (caller then keeps
-    /// the last value). Blocking — call from a detached task.
-    static func fetch(now: Date = Date()) -> ProbeResult? {
-        guard let claude = resolveClaude() else { return nil }
+    /// Run `claude -p "/usage"` and parse the fresh session reading. With no session
+    /// line in the output, ask the CLI whether anyone is logged in, so the caller can
+    /// tell "sign in again" from "keep the last value". Blocking — call from a
+    /// detached task.
+    static func fetch(now: Date = Date()) -> ProbeOutcome {
+        guard let claude = resolveClaude() else { return .failed }
         try? FileManager.default.createDirectory(at: probeCWD, withIntermediateDirectories: true)
-        let out = runCommand(claude, ["-p", "/usage"], cwd: probeCWD, timeout: 25)
+        let out = runCommand(claude, ["-p", "/usage", "--no-session-persistence"], cwd: probeCWD, timeout: 25)
         purgeProbeTranscripts()
         removeLegacyProbeDir()
-        guard let out else { return nil }
-        return parse(out, now: now)
+        if let out, let result = parse(out, now: now) { return .usage(result) }
+
+        let status = runCommand(claude, ["auth", "status"], cwd: probeCWD, timeout: 10)
+        return status.flatMap(parseLoggedIn) == false ? .signedOut : .failed
     }
 
     // MARK: - Parsing
+
+    /// `loggedIn` from `claude auth status`; nil when the output isn't that JSON.
+    /// Read from the body, not the exit code: a non-zero exit also covers crashes
+    /// and unknown options, which must not be reported as "signed out".
+    static func parseLoggedIn(_ output: String) -> Bool? {
+        struct Status: Decodable { let loggedIn: Bool }
+        return try? JSONDecoder().decode(Status.self, from: Data(output.utf8)).loggedIn
+    }
 
     /// Extract the session line: `Current session: 24% used · resets Jul 28 at 10:29pm (America/Denver)`.
     static func parse(_ output: String, now: Date = Date()) -> ProbeResult? {
@@ -96,7 +159,8 @@ enum UsageProbe {
     }
 
     /// Parse the reset moment from `… resets Jul 28 at 10:29pm (America/Denver)`.
-    /// The parenthetical names the time zone; the year is inferred from `now`
+    /// The CLI drops the minutes on a whole hour (`… at 1pm`), so both shapes are
+    /// tried. The parenthetical names the time zone; the year is inferred from `now`
     /// (bumped forward if the parse lands in the past — a Dec→Jan rollover).
     static func parseResets(_ s: String, now: Date = Date()) -> Date? {
         guard var raw = firstMatch(in: s, pattern: #"resets\s+(.+)$"#, group: 1) else { return nil }
@@ -114,17 +178,21 @@ enum UsageProbe {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_US_POSIX")
         fmt.timeZone = tz
-        fmt.dateFormat = "MMM d yyyy 'at' h:mma"
 
         let year = Calendar.current.component(.year, from: now)
         // Inject the inferred year after the day: "Jul 28 at …" → "Jul 28 <year> at …".
         func withYear(_ y: Int) -> String { datePart.replacingOccurrences(of: " at ", with: " \(y) at ") }
 
-        guard let d = fmt.date(from: withYear(year)) else { return nil }
-        if d < now.addingTimeInterval(-6 * 3600), let next = fmt.date(from: withYear(year + 1)) {
-            return next
+        // "10:29pm" and the minute-less "1pm" both appear in the CLI's output.
+        for format in ["MMM d yyyy 'at' h:mma", "MMM d yyyy 'at' ha"] {
+            fmt.dateFormat = format
+            guard let d = fmt.date(from: withYear(year)) else { continue }
+            if d < now.addingTimeInterval(-6 * 3600), let next = fmt.date(from: withYear(year + 1)) {
+                return next
+            }
+            return d
         }
-        return d
+        return nil
     }
 
     // MARK: - Binary resolution & cleanup
@@ -184,7 +252,10 @@ enum UsageProbe {
         if let cwd { p.currentDirectoryURL = cwd }
         let out = Pipe()
         p.standardOutput = out
-        p.standardError = Pipe()
+        // Discard rather than pipe: an undrained stderr pipe blocks the child once
+        // full. Null stdin so a command can never sit waiting for input.
+        p.standardError = FileHandle.nullDevice
+        p.standardInput = FileHandle.nullDevice
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
         p.environment = env

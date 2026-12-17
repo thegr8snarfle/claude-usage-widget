@@ -10,6 +10,10 @@ let package = Package(
         .executableTarget(
             name: "ClaudeUsageWidget",
             path: "Sources/ClaudeUsageWidget"
+        ),
+        .testTarget(
+            name: "ClaudeUsageWidgetTests",
+            dependencies: ["ClaudeUsageWidget"]
         )
     ]
 )

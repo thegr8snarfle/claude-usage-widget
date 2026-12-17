@@ -97,11 +97,15 @@ enum SessionUsageReader {
         let supportsSession = (u.five_hour?.utilization != nil) || activeSessionLimit
 
         /// The window fields use raw bucket names (`five_hour`) but `limits[]`
-        /// entries use normalized ones (`session`). Without this mapping the
-        /// lookup below never matches for the session window, so the server's own
-        /// severity was silently discarded in favor of the percent heuristic.
+        /// entries use normalized ones (`session`, `weekly_all`). Without this
+        /// mapping the lookup below never matches, and the server's own severity is
+        /// silently discarded in favor of the percent heuristic.
         func limitsAlias(for kind: String) -> String {
-            kind == "five_hour" ? "session" : kind
+            switch kind {
+            case "five_hour": return "session"
+            case "seven_day": return "weekly_all"
+            default: return kind
+            }
         }
 
         func severity(kind: String, percent: Double) -> UsageSeverity {

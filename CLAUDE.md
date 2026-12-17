@@ -20,7 +20,7 @@ is a glanceable readout and whose popover holds the full detail view.
   session window** (`SessionUsageSnapshot.supportsSessionWindow`, decided by the reader
   from the source data) — never gate this on a hardcoded plan-name list.
 - **Plan chip** — the signed-in plan from `oauthAccount.organizationType`. With no
-  subscription behind the CLI (signed out, or API/console billing, which has no sliding
+  subscription behind the CLI (signed out, login expired, or API/console billing, which has no sliding
   windows) the gauge, weekly rows, and alerts are hidden in favor of an explanatory card.
 - **Menu-bar readout** — session `%` + short time-to-reset (e.g. `89% · 2h`); falls back
   to today's estimated cost when no session is cached.
@@ -44,28 +44,32 @@ Two independent **local** sources — no network calls, no auth, no API access:
    `fetchedAtMs` surfaces the cache age. Mapping lives in `SessionUsageReader.swift`.
 
    `SessionUsageService` watches the file with a `DispatchSource` vnode source (re-armed
-   across Claude Code's atomic replaces) with a 60s safety timer. **But the cache itself
-   only refreshes ~hourly** (or when you run `/usage`), so the file-watch alone leaves the
-   session gauge looking frozen mid-session. The cache is therefore the source for the
-   weekly/dollar windows and a fallback — not the live session number.
+   across Claude Code's atomic replaces) with a 60s safety timer. The cache only refreshes
+   when something asks the CLI for usage, and the key can be missing entirely (e.g. right
+   after `/login`), so the file-watch alone leaves the gauge looking frozen.
 
    The live session number comes from an **active probe** (`UsageProbe` +
-   `SessionUsageService.runProbe`): while an interactive session is running, the widget
-   runs `claude -p "/usage"` every ~7 min (and on popover open / Refresh), parses
-   `Current session: NN% used · resets …`, and overrides the cache's session window with
-   it. **This is still zero token cost** — `claude -p "/usage"` prints usage without a
-   billable model turn (empirically verified: adds zero billable events). Key constraints
-   to preserve if you touch this:
-   - **Gate on an active session.** `UsageProbe.sessionActive()` returns true only when a
-     `claude` process holds a controlling TTY (the REPL; daemons/`bg-*`/our own `-p` probe
-     have none). Never probe when the CLI is idle — usage isn't changing then anyway.
-   - **Never leave transcript clutter.** Each probe spawns a throwaway CLI session; point
-     it at a fixed working dir and purge those transcripts (`purgeProbeTranscripts`).
-   - **Never poll Anthropic's API directly on a clock.** The only outbound call is the
-     local `claude` CLI, and only while a session is live.
+   `SessionUsageService.runProbe`): the widget runs `claude -p "/usage"` every ~7 min while
+   a session is active (and always on popover open / Refresh) and parses
+   `Current session: NN% used · … · resets …`. Current CLIs also write the result to the
+   cache, so **whichever of probe and cache is newer wins** (`SessionUsageService.merge`).
+   **This is zero token cost** — no billable model turn. Key constraints to preserve:
+   - **Gate the timer on an active session.** `UsageProbe.sessionActive()` reads the CLI's
+     session registry (`~/.claude/sessions/*.json`: live pid, and not idle or idle < 10 min).
+     It's undocumented, so a `ps` check is the fallback. A TTY alone proves nothing: IDE
+     sessions have none, and `bg-spare` helpers do. Popover open and Refresh skip the gate,
+     because claude.ai and the desktop app spend the same plan while the CLI is idle.
+   - **Signed out looks like success.** `claude -p "/usage"` exits 0 with no session line,
+     and `oauthAccount` outlives an expired login. So when nothing parses, the probe asks
+     `claude auth status`; `loggedIn: false` sets `signedOut`, which overrides the cached
+     profile until a probe succeeds. Never infer "signed in" from `oauthAccount` alone.
+   - **Never leave transcript clutter.** Probes pass `--no-session-persistence`, with a fixed
+     working dir and `purgeProbeTranscripts` as a backstop.
+   - **Never poll Anthropic's API directly on a clock.** The only outbound calls go through
+     the local `claude` CLI.
 
-   When the CLI is idle the value holds (correct — idle doesn't spend the window) and the
-   UI marks it "as of &lt;time&gt;" / dims the stale % rather than implying it's live.
+   Between probes the value holds and the UI marks it "as of &lt;time&gt;" / dims the stale %
+   rather than implying it's live.
 2. **Token & cost** — parsed from `~/.claude/projects/**/*.jsonl`. Assistant responses
    carry a `usage` block; events are de-duplicated (by message + request id so resumed
    sessions aren't double-counted), rolled up by day and model, and priced with a local
@@ -84,6 +88,7 @@ Two independent **local** sources — no network calls, no auth, no API access:
 ## Commands
 
 - `swift build` — debug build
+- `swift test` — unit tests for the probe, activity check, merging, and pricing
 - `swift run ClaudeUsageWidget` — run in the foreground (quit from the menu)
 - `swift run ClaudeUsageWidget --dump` — headless: print session limits + local rollup and
   exit (no UI). Use this to verify parsers without launching the menu-bar app.
@@ -161,9 +166,9 @@ an `exponent` — divide, don't assume cents), while everything derived from loc
 **estimate**. Keep them in separate UI elements and label the estimates as such. The same
 rule applies to the burn-rate forecast, which is an extrapolation, not a reported number.
 
-Prices live in `Pricing.swift` (USD per 1M tokens), matched by **substring of the model id**
-so version bumps keep working. Cache-creation tokens use a single "cache write" rate. Edit
-that file to keep rates current or add models. All dollar figures from logs are estimates;
+Prices live in `Pricing.swift` (USD per 1M tokens), matched by **model family and version**;
+an unlisted version uses the family's newest listed rate, so add new models when they ship.
+Cache-creation tokens use a single "cache write" (5-minute) rate. All dollar figures from logs are estimates;
 only the `/usage`-sourced session/weekly numbers are authoritative.
 
 ## App icon
